@@ -1,0 +1,692 @@
+﻿SOFTWARE REQUIREMENTS\nSPECIFICATION
+High-Performance Cloud-Based E-Commerce Platform
+Next.js • JavaScript • Firebase • Cloudflare
+App Name : Apnology
+
+
+Document Information
+	Details
+	Document Type
+	Software Requirements Specification (SRS)
+	Version
+	1.0
+	System Scope
+	Role-based e-commerce web platform
+	Initial Business Model
+	Online product sales; Cash on Delivery initially
+	Target Region
+	Bangladesh (BDT, Asia/Dhaka timezone)
+	Architecture Strategy
+	Performance-oriented, free-tier-first cloud architecture
+	
+
+________________
+
+
+1. Introduction
+1.1 Purpose
+This document specifies the functional and non-functional requirements of a high-performance, cloud-based e-commerce platform. Customers can browse products, manage carts, place and track orders, and request eligible returns. Authorized staff can manage products, inventory, orders, themes, returns, and sales analytics.
+1.2 Scope
+The system will provide a responsive storefront and a protected administration dashboard. The proposed technology stack is Next.js with TypeScript, Firebase Authentication, Cloud Firestore, Cloudflare CDN, Cloudflare R2 for product media, and Cloudflare Workers for trusted backend operations. Cash on Delivery is the initial payment method; online payments may be integrated later.
+1.3 User Roles
+Role ID
+	Role
+	Description
+	R-01
+	Guest
+	Unauthenticated visitor who can browse the store and maintain a local cart.
+	R-02
+	Customer
+	Registered buyer who manages profile, orders, and eligible return requests.
+	R-03
+	Admin
+	Staff member managing store operations, catalog, inventory, orders, returns, and reports.
+	R-04
+	Super Admin
+	Owner/highest-privilege user managing admins, permissions, global settings, and audit logs.
+	
+
+2. Role-Based Functional Requirements
+2.1 Guest Requirements (R-01)
+ID
+	Requirement
+	Priority
+	FR-G01
+	The system shall allow guests to access the homepage.
+	High
+	FR-G02
+	The system shall allow guests to browse active products and categories.
+	High
+	FR-G03
+	The system shall display product details, prices, availability, and images.
+	High
+	FR-G04
+	The system shall provide product search and filtering.
+	High
+	FR-G05
+	The system shall allow guests to add, remove, and update cart items and order locally.
+	High
+	FR-G06
+	The system shall allow guests to register and log in.
+	High
+	FR-G07
+	The system shall require authentication or validated guest details before checkout, according to store policy.
+	High
+	
+
+2.2 Customer Requirements (R-02)
+ID
+	Requirement
+	Priority
+	FR-C01
+	The system shall allow customers to securely log in and log out.
+	High
+	FR-C02
+	The system shall allow customers to manage their profile and delivery addresses.
+	High
+	FR-C03
+	The system shall support cart item add/remove/quantity changes and cart persistence.
+	High
+	FR-C04
+	The system shall show current product prices and availability.
+	High
+	FR-C05
+	The system shall allow customers to place orders using supported payment methods.
+	High
+	FR-C06
+	The system shall generate a unique order identifier after successful order creation.
+	High
+	FR-C07
+	The system shall allow customers to view order history and track status.
+	High
+	FR-C08
+	The system shall allow cancellation of orders eligible under store policy.
+	Medium
+	FR-C09
+	The system shall notify customers of relevant order status changes.
+	Medium
+	FR-C10
+	The system shall allow customers to submit product reviews and ratings.
+	Medium
+	FR-C11
+	The system shall support secure password reset.
+	High
+	FR-C12
+	The system shall allow customers to submit return requests for eligible delivered orders.
+	High
+	FR-C13
+	The system shall allow customers to view return/refund status and history.
+	High
+	
+
+2.3 Admin Requirements (R-03)
+ID
+	Requirement
+	Priority
+	FR-A01
+	The system shall provide a secure admin dashboard.
+	High
+	FR-A02
+	The system shall allow admins to create, update, deactivate, and manage products.
+	High
+	FR-A03
+	The system shall allow admins to upload and manage product images in approved storage.
+	High
+	FR-A04
+	The system shall allow admins to manage product categories.
+	High
+	FR-A05
+	The system shall allow admins to update prices, discounts, and product availability.
+	High
+	FR-A06
+	The system shall allow admins to manage inventory quantities.
+	High
+	FR-A07
+	The system shall allow admins to view, confirm, process, ship, and update orders.
+	High
+	FR-A08
+	The system shall allow admins to review, approve, or reject return requests.
+	High
+	FR-A09
+	The system shall allow admins to record inspection results and refund actions.
+	High
+	FR-A10
+	The system shall allow admins to view customer information required for order fulfillment.
+	High
+	FR-A11
+	The system shall provide weekly, monthly, and custom-range sales reports.
+	High
+	FR-A12
+	The system shall display sales metrics, order counts, refunds, and top-selling products.
+	Medium
+	FR-A13
+	The system shall allow admins to moderate product reviews.
+	Medium
+	FR-A14
+	The system shall record important administrative actions in audit logs.
+	High
+	
+
+2.4 Super Admin Requirements (R-04)
+ID
+	Requirement
+	Priority
+	FR-SA01
+	The system shall grant Super Admin access to all authorized administrative functions.
+	High
+	FR-SA02
+	The system shall allow Super Admins to create, manage, and deactivate admin accounts.
+	High
+	FR-SA03
+	The system shall allow Super Admins to assign and revoke roles/permissions.
+	High
+	FR-SA04
+	The system shall allow Super Admins to suspend or reactivate accounts.
+	High
+	FR-SA05
+	The system shall allow Super Admins to configure global system settings.
+	High
+	FR-SA06
+	The system shall allow Super Admins to configure shipping fees and return policies.
+	High
+	FR-SA07
+	The system shall allow Super Admins to view audit logs.
+	High
+	FR-SA08
+	The system shall allow Super Admins to monitor system performance and operational metrics.
+	Medium
+	FR-SA09
+	The system shall allow Super Admins to configure global theme colors and theme presets.
+	High
+	
+
+3. Role-Based Access Control (RBAC)
+The system shall enforce authorization on the backend and through applicable Firestore Security Rules. Hiding controls in the frontend shall not be considered sufficient authorization.
+Function
+	Guest
+	Customer
+	Admin
+	Super Admin
+	Browse/view products
+	Yes
+	Yes
+	Yes
+	Yes
+	Manage own cart
+	Yes
+	Yes
+	N/A
+	N/A
+	Place order
+	limited
+	Yes
+	No
+	No
+	View own orders
+	No
+	Yes
+	No
+	No
+	Manage own profile
+	No
+	Yes
+	Limited
+	Limited
+	Manage products/categories
+	No
+	No
+	Yes
+	Yes
+	Manage inventory
+	No
+	No
+	Yes
+	Yes
+	Manage orders/returns
+	No
+	Own requests only
+	Yes
+	Yes
+	View sales analytics
+	No
+	No
+	Yes
+	Yes
+	Configure global theme
+	No
+	Personal preference only
+	No/limited
+	Yes
+	Manage admin accounts/roles
+	No
+	No
+	No
+	Yes
+	Configure system-wide settings
+	No
+	No
+	Limited
+	Yes
+	View audit logs
+	No
+	No
+	Limited
+	Yes
+	
+
+4. Theme and Color Customization
+The system shall provide theme customization to support store branding and accessible presentation.
+ID
+	Requirement
+	Priority
+	FR-T01
+	The system shall provide predefined theme color presets.
+	High
+	FR-T02
+	The Super Admin shall be able to set primary, secondary, and accent colors.
+	High
+	FR-T03
+	The system shall support light and dark modes.
+	Medium
+	FR-T04
+	The system shall provide a live preview before applying theme changes.
+	Medium
+	FR-T05
+	The system shall persist global theme settings and apply them consistently.
+	High
+	FR-T06
+	The system shall support customer-specific light/dark preference.
+	Medium
+	FR-T07
+	The system shall preserve readable contrast for text and controls.
+	High
+	FR-T08
+	Theme changes shall apply without requiring a full page reload.
+	Medium
+	
+
+Suggested theme presets: Ocean Blue (#2563EB), Emerald Green (#16A34A), Royal Purple (#7C3AED), and Sunset Orange (#EA580C). These are initial examples; the Super Admin may customize them.
+5. Product Return and Refund Management
+ID
+	Requirement
+	Priority
+	FR-RT01
+	The system shall allow customers to request returns for eligible orders/items.
+	High
+	FR-RT02
+	The system shall allow customers to select a return reason and add details.
+	High
+	FR-RT03
+	The system shall optionally accept supporting images for a return request.
+	Medium
+	FR-RT04
+	The system shall enforce the configured return window and eligibility policy.
+	High
+	FR-RT05
+	The system shall allow customers to view return request status.
+	High
+	FR-RT06
+	The system shall allow admins to approve or reject return requests.
+	High
+	FR-RT07
+	The system shall allow admins to record product inspection results.
+	Medium
+	FR-RT08
+	The system shall allow admins to initiate or record refunds for eligible orders.
+	High
+	FR-RT09
+	The system shall update return status throughout the lifecycle.
+	High
+	FR-RT10
+	Inventory shall be restored only after inspection confirms the item is resalable.
+	High
+	FR-RT11
+	The system shall maintain return/refund history and references.
+	High
+	FR-RT12
+	The system shall notify customers of return status changes.
+	Medium
+	
+
+5.1 Return Status Lifecycle
+Requested → Under Review → Approved or Rejected → Return in Transit → Received → Inspected → Refund Processing → Completed. Actual transitions shall depend on the store policy and payment method.
+6. Weekly, Monthly, and Custom Sales Analytics
+ID
+	Requirement
+	Priority
+	FR-SA09
+	The system shall calculate sales for the current day.
+	High
+	FR-SA10
+	The system shall calculate sales for the current week.
+	High
+	FR-SA11
+	The system shall calculate sales for the current month.
+	High
+	FR-SA12
+	The system shall support custom start/end date sales filters.
+	High
+	FR-SA13
+	The system shall display order counts for selected periods.
+	High
+	FR-SA14
+	The system shall distinguish gross sales, discounts, refunds, and net sales.
+	High
+	FR-SA15
+	The system shall report cancelled orders separately from completed/eligible sales.
+	High
+	FR-SA16
+	The system shall visualize sales trends using charts.
+	High
+	FR-SA17
+	The system shall identify top-selling products by quantity and revenue.
+	Medium
+	FR-SA18
+	The system shall compare current weekly/monthly sales against the prior equivalent period.
+	Medium
+	FR-SA19
+	The system shall allow authorized admins to export reports.
+	Medium
+	FR-SA20
+	The system shall calculate analytics according to defined order/payment recognition rules.
+	High
+	
+
+6.1 Sales Metric Definitions
+Gross Sales = Sum of eligible item selling amounts before discounts and refunds, based on the selected accounting rule.
+Net Sales = Gross Sales − Discounts − Refunds. Shipping charges, taxes, and payment fees should be reported separately and included/excluded according to the business accounting policy.
+Average Order Value (AOV) = Net Sales ÷ Number of eligible orders. If the denominator is zero, display N/A.
+Period Growth (%) = ((Current Period Sales − Previous Period Sales) ÷ Previous Period Sales) × 100. If previous period sales are zero, display N/A.
+6.2 Sales Date Filters
+Filter
+	Period Definition
+	Today
+	Current calendar day
+	This Week
+	Monday through Sunday, using Asia/Dhaka timezone
+	Last Week
+	Previous Monday through Sunday
+	This Month
+	First calendar day through current date
+	Last Month
+	Previous calendar month
+	Custom Range
+	Admin-selected start and end dates
+	
+
+6.3 Dashboard Metrics
+* Gross sales and net sales
+* Total eligible orders
+* Products sold quantity
+* Refund total and cancellation count
+* Average order value (AOV)
+* Weekly and monthly sales charts
+* Comparison with previous period
+* Top products by units and revenue
+7. Non-Functional Requirements
+7.1 Performance
+ID
+	Requirement
+	NFR-P01
+	The system shall target LCP ≤ 2.5 seconds at the 75th percentile.
+	NFR-P02
+	The system shall target INP ≤ 200 ms at the 75th percentile.
+	NFR-P03
+	The system shall target CLS ≤ 0.1 at the 75th percentile.
+	NFR-P04
+	Product listing shall use pagination or cursor-based loading.
+	NFR-P05
+	Static content and product images shall use CDN caching where appropriate.
+	NFR-P06
+	The system shall minimize unnecessary database reads and client-side JavaScript.
+	NFR-P07
+	Analytics summaries shall be precomputed or efficiently queried rather than scanning all orders per dashboard view.
+	
+
+7.2 Security
+ID
+	Requirement
+	NFR-S01
+	All network communication shall use HTTPS.
+	NFR-S02
+	The system shall authenticate users securely.
+	NFR-S03
+	The system shall enforce role-based authorization server-side.
+	NFR-S04
+	Customer data shall be protected from unauthorized access.
+	NFR-S05
+	All untrusted inputs shall be validated on the backend.
+	NFR-S06
+	Privileged credentials shall not be exposed in client-side code.
+	NFR-S07
+	Price and stock updates shall be controlled by trusted backend operations.
+	NFR-S08
+	Critical administrative actions shall be logged.
+	NFR-S09
+	Payment status shall be based on verified server-side gateway responses, if online payments are enabled.
+	
+
+7.3 Reliability and Consistency
+ID
+	Requirement
+	NFR-R01
+	The system shall prevent duplicate order creation on repeated checkout submissions.
+	NFR-R02
+	Stock validation and reservation/update shall use atomic database operations where appropriate.
+	NFR-R03
+	Order and inventory records shall remain consistent.
+	NFR-R04
+	The system shall handle network and service errors gracefully.
+	NFR-R05
+	Error messages shall not reveal internal implementation details.
+	NFR-R06
+	Refund and return records shall be traceable.
+	
+
+7.4 Usability and Localization
+ID
+	Requirement
+	NFR-U01
+	The interface shall be responsive across desktop, tablet, and mobile.
+	NFR-U02
+	Checkout shall be simple and clearly indicate the order total.
+	NFR-U03
+	The system shall support BDT currency display.
+	NFR-U04
+	The system shall use Asia/Dhaka timezone for business date boundaries and reports.
+	NFR-U05
+	The system shall provide consistent navigation and accessible color contrast.
+	
+
+8. System Constraints and Technology
+Constraint ID
+	Constraint
+	SC-01
+	Frontend shall use Next.js and  JavaScript.
+	SC-02
+	Cloud Firestore shall be the primary application database.
+	SC-03
+	Firebase Authentication shall provide authentication.
+	SC-04
+	Cloudflare R2 shall store product media, subject to account plan limits.
+	SC-05
+	Cloudflare shall provide CDN, DNS, and edge security services.
+	SC-06
+	Cloudflare Workers may host trusted backend API logic.
+	SC-07
+	The initial release shall prioritize free-tier-compatible services; quotas and plan terms must be checked before deployment.
+	SC-08
+	Cash on Delivery shall be supported in the MVP; online payment shall be a later integration.
+	SC-09
+	The system shall not assume Firebase Spark supports all production features; Cloud Functions and Storage plan restrictions must be considered.
+	
+
+9. Proposed System Architecture
+Title: High-Level System Architecture of the E-Commerce Platform
+Customer/Admin → Cloudflare DNS/CDN → Next.js storefront → Firebase Authentication and trusted backend API (Cloudflare Workers) → Cloud Firestore for product/order/user data and Cloudflare R2 for product images. Payment gateway and notification services may be integrated in later phases.
+9.1 Technology Stack Architecture
+Layer
+	Technology
+	Responsibility
+	Frontend
+	Next.js + JavaScript
+	Storefront, SEO, server rendering, routes
+	UI
+	Tailwind CSS + component library
+	Responsive interface and reusable UI
+	CDN/Security
+	Cloudflare
+	Caching, HTTPS, DNS, edge security
+	Hosting
+	Cloudflare Workers/OpenNext or compatible deployment
+	Next.js runtime and deployment
+	Authentication
+	Firebase Auth
+	Customer and staff identity
+	Database
+	Cloud Firestore
+	Products, users, orders, returns, settings
+	Object Storage
+	Cloudflare R2
+	Product images, banners, return evidence
+	Backend API
+	Cloudflare Workers
+	Trusted order, inventory, admin, and validation logic
+	State Management
+	Zustand or equivalent
+	Cart and UI state
+	Payment
+	COD initially; gateway later
+	Payment collection and verification
+	
+
+9.2 Application Modules
+* Customer storefront: homepage, product catalog, details, search, cart, checkout, account, order tracking, return requests.
+* Admin dashboard: product and category management, image uploads, inventory, orders, returns, sales analytics, reviews.
+* Super Admin: admin account and permission management, global settings, theme customization, shipping/return policy, audit logs.
+9.3 Firestore Collection Structure
+Collection
+	Representative Fields / Purpose
+	products
+	name, slug, price, stock, categoryId, imageUrls, description, isActive, timestamps
+	users
+	profile fields, contact details, addresses; role claims should be controlled by trusted backend
+	orders
+	userId, item snapshots, totals, shipping address snapshot, payment method/status, order status, timestamps
+	categories
+	name, slug, image, sort order, active flag
+	returns
+	orderId, customerId, items, reason, evidence URLs, status, inspection, refund references
+	settings
+	theme configuration, shipping fees, return policy, store configuration
+	sales_aggregates
+	period key, gross/net sales, order count, refunds, product summaries; backend-generated
+	audit_logs
+	actor, action, entity, timestamp, relevant metadata
+	
+
+9.4 Order Processing and Checkout Sequence
+1. Customer submits checkout with cart contents and delivery information.
+2. Backend verifies the Firebase ID token and customer permissions.
+3. Backend reads current product prices and stock from Firestore.
+4. Backend validates product status, quantities, shipping rules, and totals.
+5. Backend uses a Firestore transaction or suitable atomic workflow to create the order and update/reserve inventory.
+6. Backend returns the order identifier and confirmation.
+7. Notifications and status updates may be dispatched through configured services.
+9.5 Order Lifecycle
+Pending → Confirmed → Processing → Shipped → Delivered. Eligible orders may transition to Cancelled. Return/refund lifecycle is tracked separately.
+9.6 Product Image Storage and CDN Delivery
+8. Admin requests a secure upload URL from the backend.
+9. Backend authorizes the admin and issues a limited-duration upload URL.
+10. Admin uploads image to Cloudflare R2.
+11. Firestore stores image URL and relevant metadata, not the binary image itself.
+12. Cloudflare CDN delivers cached image assets to users.
+9.7 Security and Access Control Architecture
+* Firebase Auth verifies user identity.
+* Backend verifies ID tokens and role claims for privileged operations.
+* Firestore Security Rules deny unauthorized client access and restrict customer access to their own records.
+* Admin role assignment is performed only by a trusted Super Admin backend operation.
+* R2 credentials and payment secrets remain server-side.
+* Order prices and inventory are recalculated/validated by backend code.
+* Rate limiting and input validation are applied to exposed APIs.
+9.8 High-Performance Data Delivery and Caching Architecture
+* Use static generation or suitable cacheable rendering for public product and category pages.
+* Serve image assets through Cloudflare CDN; use WebP/AVIF, responsive sizes, and lazy loading.
+* Use indexed Firestore queries with limits and cursor pagination.
+* Keep cart interactions local and avoid a database round trip for every UI action.
+* Use controlled cache invalidation/revalidation after catalog changes.
+* Avoid loading all products or orders in one query.
+* Precompute sales summaries for dashboard views.
+9.9 Deployment Architecture
+Initial deployment uses Cloudflare Free services where suitable, Firebase Spark for Authentication/Firestore quotas, and R2 within its free quota where available. The project may require a paid plan or billing account for certain features, higher usage, functions, storage integrations, or production requirements. Domain registration is a separate possible cost.
+10. Use Case Overview
+Actor
+	Primary Use Cases
+	Guest
+	Browse products, search, view product details, manage local cart, register/login and order
+	Customer
+	Manage profile/address, checkout, view orders, track delivery, cancel eligible order, request return, review product
+	Admin
+	Manage products/categories/stock, process orders, review returns/refunds, view sales reports, moderate reviews
+	Super Admin
+	All admin use cases, manage admin accounts/roles, global theme and system settings, shipping/return policy, audit logs
+	
+
+11. MVP Scope and Release Priorities
+11.1 Must-Have MVP
+* Guest product browsing and categories
+* Customer registration/login
+* Product details, search, and filters
+* Shopping cart
+* COD checkout and secure order creation
+* Admin product and image management
+* Inventory management
+* Admin order management
+* Role-based access control
+* Responsive storefront
+* CDN image delivery and baseline performance optimization
+11.2 Next Release
+* Return request and refund workflow
+* Weekly/monthly/custom sales analytics
+* Global theme color customization
+* Customer notifications
+* Reviews and ratings
+* Report export
+11.3 Later Enhancements
+* Online payment gateway integration
+* Coupons and advanced promotions
+* Advanced search service
+* Recommendation engine
+* More detailed business analytics
+12. Development Roadmap
+Phase
+	Deliverables
+	Phase 1: Foundation
+	Create Next.js/JavaScript project; configure Firebase and Cloudflare; define schema and environment configuration.
+	Phase 2: Storefront
+	Homepage, catalog, product details, category navigation, search, responsive UI.
+	Phase 3: Identity and Cart
+	Authentication, customer profile/address, cart, checkout UI.
+	Phase 4: Secure Backend
+	Token verification, order validation, inventory transactions, role authorization.
+	Phase 5: Admin Dashboard
+	Product CRUD, R2 uploads, order operations, inventory controls.
+	Phase 6: Returns and Analytics
+	Return lifecycle, refund records, weekly/monthly/custom reports and aggregates.
+	Phase 7: Theme and Notifications
+	Theme presets, global customization, customer preferences, notifications.
+	Phase 8: Testing and Optimization
+	Security testing, Lighthouse/Core Web Vitals, error handling, deployment and acceptance testing.
+	
+
+13. Acceptance Criteria (Initial)
+* Guest can browse active products and product details on desktop and mobile.
+* Customer can authenticate, maintain cart, submit an order, and view its status.
+* Backend rejects forged prices, unauthorized admin operations, invalid stock quantities, and duplicate checkout requests.
+* Admin can create/update products, manage stock, and process orders.
+* Return request can be submitted for eligible delivered items and reviewed by admin.
+* Admin sales dashboard provides daily, weekly, monthly, and custom-range metrics with documented calculation rules.
+* Super Admin can configure global theme colors and changes are persisted.
+* Public pages and images use appropriate caching and are tested against performance targets.
+* Sensitive data and credentials are not exposed to unauthorized users.
+E-Commerce Platform SRS | Version 1.0 | Page
