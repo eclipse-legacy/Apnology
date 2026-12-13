@@ -2,13 +2,23 @@
   "name": "apnology",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:server": "node --test src/lib/server/*.test.js",
+    "seed:products": "node scripts/seed-products.mjs",
+    "admin:set-role": "node scripts/set-user-role.mjs",
+    "firebase:deploy-rules": "npx firebase-tools deploy --only firestore:rules,firestore:indexes"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "@next/env": "^16.5.1",
+    "firebase": "^13.5.0",
+    "firebase-admin": "^14.6.0",
     "next": "16.5.1",
     "react": "19.2.0",
     "react-dom": "19.2.0"

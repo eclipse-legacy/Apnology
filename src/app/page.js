@@ -1,125 +1,21 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-
-const products = [
-  {
-    id: "arc-lamp",
-    name: "Arc Table Lamp",
-    category: "Home",
-    price: 2850,
-    previousPrice: 3500,
-    rating: "4.9",
-    color: "lavender",
-    icon: "◒",
-    label: "BESTSELLER",
-    description: "A soft glow for slow evenings and thoughtful corners.",
-  },
-  {
-    id: "everyday-tote",
-    name: "Everyday Canvas Tote",
-    category: "Accessories",
-    price: 1250,
-    rating: "4.8",
-    color: "sand",
-    icon: "▱",
-    label: "MADE TO LAST",
-    description: "Your over-everywhere carryall, cut from sturdy cotton.",
-  },
-  {
-    id: "pour-over",
-    name: "Morning Pour-over Set",
-    category: "Kitchen",
-    price: 1950,
-    rating: "4.9",
-    color: "mint",
-    icon: "♨",
-    label: "SLOW MORNINGS",
-    description: "A simple ritual for a better cup, every single day.",
-  },
-  {
-    id: "desk-organizer",
-    name: "Modular Desk Tray",
-    category: "Workspace",
-    price: 1650,
-    rating: "4.7",
-    color: "peach",
-    icon: "▤",
-    label: "NEW ARRIVAL",
-    description: "Bring a little calm to the place where ideas happen.",
-  },
-  {
-    id: "linen-throw",
-    name: "Washed Linen Throw",
-    category: "Home",
-    price: 3200,
-    rating: "4.8",
-    color: "blue",
-    icon: "▰",
-    label: "",
-    description: "Easy, airy texture for the sofa, the bed, or a quiet day.",
-  },
-  {
-    id: "travel-bottle",
-    name: "Daytrip Bottle",
-    category: "Accessories",
-    price: 1450,
-    rating: "4.6",
-    color: "yellow",
-    icon: "♜",
-    label: "",
-    description: "Keep your daily water close, wherever the day goes.",
-  },
-];
+import { useAuth } from "@/components/auth-provider";
+import { apiRequest } from "@/lib/api-client";
+import {
+  getCartSnapshot,
+  getServerCartSnapshot,
+  parseCart,
+  subscribeToCart,
+  updateCart,
+} from "@/lib/cart-store";
 
 const categories = ["Everything", "Home", "Accessories", "Kitchen", "Workspace"];
-const CART_KEY = "apnology-cart-v1";
-const ORDERS_KEY = "apnology-demo-orders-v1";
-const CART_EVENT = "apnology-cart-change";
-
-function subscribeToCart(callback) {
-  window.addEventListener("storage", callback);
-  window.addEventListener(CART_EVENT, callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener(CART_EVENT, callback);
-  };
-}
-
-function getCartSnapshot() {
-  return localStorage.getItem(CART_KEY) || "[]";
-}
-
-function getServerCartSnapshot() {
-  return "[]";
-}
-
-function parseCart(snapshot) {
-  try {
-    const savedCart = JSON.parse(snapshot);
-    if (!Array.isArray(savedCart)) return [];
-    return savedCart.filter(
-      (item) =>
-        item &&
-        products.some((product) => product.id === item.id) &&
-        Number.isInteger(item.quantity) &&
-        item.quantity > 0 &&
-        item.quantity <= 10,
-    );
-  } catch {
-    return [];
-  }
-}
-
-function updateCart(updater) {
-  const current = parseCart(getCartSnapshot());
-  const next = typeof updater === "function" ? updater(current) : updater;
-  localStorage.setItem(CART_KEY, JSON.stringify(next));
-  window.dispatchEvent(new Event(CART_EVENT));
-}
 
 function formatPrice(amount) {
-  return `৳${amount.toLocaleString("en-BD")}`;
+  return `৳${Number(amount || 0).toLocaleString("en-BD")}`;
 }
 
 function BagIcon() {
@@ -131,7 +27,23 @@ function BagIcon() {
   );
 }
 
+function ProductArtwork({ product, index }) {
+  const imageUrl = product.imageUrls?.[0];
+  return (
+    <div
+      aria-label={imageUrl ? product.name : `${product.category} product`}
+      className={`product-image ${["lavender", "sand", "mint", "peach", "blue", "yellow"][index % 6]}`}
+      role="img"
+      style={imageUrl ? { backgroundImage: `url("${imageUrl}")` } : undefined}
+    >
+      {!imageUrl && <span className="product-placeholder" aria-hidden="true">{product.name.slice(0, 1).toUpperCase()}</span>}
+      {product.stock === 0 && <span className="product-label">SOLD OUT</span>}
+    </div>
+  );
+}
+
 export default function Home() {
+  const { user, role, configured } = useAuth();
   const cartSnapshot = useSyncExternalStore(
     subscribeToCart,
     getCartSnapshot,
@@ -140,51 +52,117 @@ export default function Home() {
   const cart = useMemo(() => parseCart(cartSnapshot), [cartSnapshot]);
   const [activeCategory, setActiveCategory] = useState("Everything");
   const [search, setSearch] = useState("");
+  const [products, setProducts] = useState([]);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [catalogState, setCatalogState] = useState("loading");
+  const [catalogError, setCatalogError] = useState("");
+  const [cartProducts, setCartProducts] = useState({});
+  const [cartError, setCartError] = useState("");
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [orderComplete, setOrderComplete] = useState(null);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [customer, setCustomer] = useState({ name: "", phone: "", address: "" });
 
   useEffect(() => {
-    if (!notice) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setCatalogState("loading");
+      setCatalogError("");
+      const params = new URLSearchParams({ limit: "24" });
+      if (activeCategory !== "Everything") params.set("category", activeCategory);
+      if (search.trim()) params.set("q", search.trim());
+      apiRequest(`/api/products?${params}`, { signal: controller.signal })
+        .then((result) => {
+          setProducts(result.products);
+          setNextCursor(result.nextCursor);
+          setCatalogState("ready");
+        })
+        .catch((error) => {
+          if (error.name === "AbortError") return;
+          setCatalogError(error.message);
+          setCatalogState("error");
+        });
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeCategory, search]);
+
+  const cartProductIds = cart.map((item) => item.productId).join(",");
+  useEffect(() => {
+    if (!cartProductIds) return undefined;
+    const controller = new AbortController();
+    apiRequest(`/api/products?ids=${encodeURIComponent(cartProductIds)}`, {
+      signal: controller.signal,
+    })
+      .then((result) => {
+        setCartProducts(
+          Object.fromEntries(result.products.map((product) => [product.id, product])),
+        );
+        setCartError("");
+      })
+      .catch((error) => {
+        if (error.name !== "AbortError") setCartError(error.message);
+      });
+    return () => controller.abort();
+  }, [cartProductIds]);
+
+  useEffect(() => {
+    if (!notice) return undefined;
     const timer = window.setTimeout(() => setNotice(""), 2600);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const visibleProducts = useMemo(() => {
-    const normalizedSearch = search.trim().toLowerCase();
-    return products.filter((product) => {
-      const matchesCategory =
-        activeCategory === "Everything" || product.category === activeCategory;
-      const matchesSearch =
-        !normalizedSearch ||
-        `${product.name} ${product.category} ${product.description}`
-          .toLowerCase()
-          .includes(normalizedSearch);
-      return matchesCategory && matchesSearch;
-    });
-  }, [activeCategory, search]);
+  useEffect(() => {
+    if (!checkoutOpen || !user) return undefined;
+    const controller = new AbortController();
+    apiRequest("/api/account/profile", { user, signal: controller.signal })
+      .then((profile) => {
+        const defaultAddress = profile.addresses.find((address) => address.isDefault);
+        setCustomer((current) => ({
+          name: current.name || profile.name || user.displayName || "",
+          phone: current.phone || profile.phone || "",
+          address: current.address || defaultAddress?.address || "",
+        }));
+      })
+      .catch((error) => {
+        if (error.name !== "AbortError") setCheckoutError(error.message);
+      });
+    return () => controller.abort();
+  }, [checkoutOpen, user]);
 
   const cartCount = cart.reduce((total, item) => total + item.quantity, 0);
-  const subtotal = cart.reduce((total, item) => {
-    const product = products.find((entry) => entry.id === item.id);
-    return total + (product ? product.price * item.quantity : 0);
-  }, 0);
+  const pricedItems = cart
+    .map((item) => ({ ...item, product: cartProducts[item.productId] }))
+    .filter((item) => item.product);
+  const subtotal = pricedItems.reduce(
+    (total, item) => total + item.product.price * item.quantity,
+    0,
+  );
+  const allCartItemsAvailable =
+    pricedItems.length === cart.length &&
+    pricedItems.every((item) => item.product.stock >= item.quantity);
   const deliveryFee = subtotal > 0 && subtotal < 3000 ? 80 : 0;
 
   function addToCart(product) {
+    if (product.stock < 1) return;
     updateCart((current) => {
-      const existing = current.find((item) => item.id === product.id);
+      const existing = current.find((item) => item.productId === product.id);
       if (existing) {
         return current.map((item) =>
-          item.id === product.id
+          item.productId === product.id
             ? { ...item, quantity: Math.min(item.quantity + 1, 10) }
             : item,
         );
       }
-      return [...current, { id: product.id, quantity: 1 }];
+      return [...current, { productId: product.id, quantity: 1 }];
     });
+    setCartProducts((current) => ({ ...current, [product.id]: product }));
     setNotice(`${product.name} added to your bag`);
   }
 
@@ -192,7 +170,7 @@ export default function Home() {
     updateCart((current) =>
       current
         .map((item) =>
-          item.id === productId
+          item.productId === productId
             ? { ...item, quantity: item.quantity + delta }
             : item,
         )
@@ -200,24 +178,60 @@ export default function Home() {
     );
   }
 
-  function placeDemoOrder(event) {
-    event.preventDefault();
-    if (!cart.length) return;
+  async function loadMoreProducts() {
+    if (!nextCursor) return;
+    setCatalogState("loading-more");
+    setCatalogError("");
+    const params = new URLSearchParams({ limit: "24", cursor: nextCursor });
+    if (activeCategory !== "Everything") params.set("category", activeCategory);
+    if (search.trim()) params.set("q", search.trim());
+    try {
+      const result = await apiRequest(`/api/products?${params}`);
+      setProducts((current) => [...current, ...result.products]);
+      setNextCursor(result.nextCursor);
+      setCatalogState("ready");
+    } catch (error) {
+      setCatalogError(error.message);
+      setCatalogState("ready");
+    }
+  }
 
-    const order = {
-      id: `AP-${Date.now().toString().slice(-7)}`,
-      customer: { ...customer },
-      items: cart.map((item) => ({ ...item })),
-      total: subtotal + deliveryFee,
-      createdAt: new Date().toISOString(),
-    };
-    const previousOrders = JSON.parse(localStorage.getItem(ORDERS_KEY) || "[]");
-    localStorage.setItem(ORDERS_KEY, JSON.stringify([order, ...previousOrders]));
-    setCart([]);
-    setCheckoutOpen(false);
-    setCartOpen(false);
-    setOrderComplete(order);
-    setCustomer({ name: "", phone: "", address: "" });
+  async function placeOrder(event) {
+    event.preventDefault();
+    if (!user) {
+      setCheckoutError("Sign in before placing your order.");
+      return;
+    }
+    if (!allCartItemsAvailable) {
+      setCheckoutError("Some products are unavailable or no longer have enough stock. Update your bag and try again.");
+      return;
+    }
+
+    const requestKey = idempotencyKey || window.crypto.randomUUID();
+    setIdempotencyKey(requestKey);
+    setCheckoutBusy(true);
+    setCheckoutError("");
+    try {
+      const result = await apiRequest("/api/orders", {
+        user,
+        method: "POST",
+        body: {
+          idempotencyKey: requestKey,
+          customer,
+          items: cart.map(({ productId, quantity }) => ({ productId, quantity })),
+        },
+      });
+      updateCart([]);
+      setCheckoutOpen(false);
+      setCartOpen(false);
+      setOrderComplete(result.order);
+      setCustomer({ name: user.displayName || "", phone: "", address: "" });
+      setIdempotencyKey("");
+    } catch (error) {
+      setCheckoutError(error.message);
+    } finally {
+      setCheckoutBusy(false);
+    }
   }
 
   return (
@@ -228,9 +242,7 @@ export default function Home() {
       </div>
 
       <header className="site-header">
-        <a className="wordmark" href="#" aria-label="Apnology home">
-          apnology<span>.</span>
-        </a>
+        <Link className="wordmark" href="/" aria-label="Apnology home">apnology<span>.</span></Link>
         <nav className="main-nav" aria-label="Main navigation">
           <a href="#shop">Shop all</a>
           <a href="#story">Our approach</a>
@@ -250,10 +262,15 @@ export default function Home() {
             />
             <kbd>⌘ K</kbd>
           </label>
+          {user ? (
+            <a className="account-link" href={role === "admin" || role === "super_admin" ? "/admin" : "/account/orders"}>
+              {role === "admin" || role === "super_admin" ? "Manage" : "Account"}
+            </a>
+          ) : (
+            <a className="account-link" href="/login">Sign in</a>
+          )}
           <button className="bag-button" onClick={() => setCartOpen(true)} type="button">
-            <BagIcon />
-            <span>Bag</span>
-            <span className="bag-count">{cartCount}</span>
+            <BagIcon /><span>Bag</span><span className="bag-count">{cartCount}</span>
           </button>
         </div>
       </header>
@@ -266,9 +283,7 @@ export default function Home() {
             Useful, well-made pieces that make the everyday feel a little more like you.
           </p>
           <a className="primary-button" href="#shop">Explore the collection <span>↗</span></a>
-          <div className="hero-footnote">
-            <span>✳</span> Considered design. Made for real life.
-          </div>
+          <div className="hero-footnote"><span>✳</span> Considered design. Made for real life.</div>
         </div>
         <div className="hero-art" aria-label="A curated collection of home and lifestyle essentials">
           <div className="art-sun" />
@@ -311,53 +326,62 @@ export default function Home() {
               </button>
             ))}
           </div>
-          <span className="result-count">{visibleProducts.length} considered essentials</span>
+          <span className="result-count">
+            {catalogState === "loading" ? "Loading the collection…" : `${products.length}${nextCursor ? "+" : ""} products`}
+          </span>
         </div>
-        {visibleProducts.length ? (
-          <div className="product-grid">
-            {visibleProducts.map((product, index) => (
-              <article className="product-card" key={product.id}>
-                <div className={`product-image ${product.color}`}>
-                  {product.label && <span className="product-label">{product.label}</span>}
-                  <span className={`product-illustration illustration-${index % 6}`} aria-hidden="true">
-                    {product.icon}
-                  </span>
-                  <button
-                    aria-label={`Add ${product.name} to bag`}
-                    className="quick-add"
-                    onClick={() => addToCart(product)}
-                    type="button"
-                  >
-                    +
-                  </button>
-                  <span className="image-index">0{products.indexOf(product) + 1}</span>
-                </div>
-                <div className="product-info">
-                  <div className="product-title-row">
-                    <h3>{product.name}</h3>
-                    <span className="rating">★ {product.rating}</span>
-                  </div>
-                  <div className="product-meta">
-                    <span>{product.category}</span>
-                    <span className="price">
-                      {formatPrice(product.price)}
-                      {product.previousPrice && (
-                        <del>{formatPrice(product.previousPrice)}</del>
-                      )}
-                    </span>
-                  </div>
-                </div>
-              </article>
-            ))}
+
+        {catalogState === "error" ? (
+          <div className="configuration-alert catalog-alert" role="alert">
+            <strong>We couldn&apos;t load the catalog.</strong>
+            <span>{catalogError}</span>
+            {!configured && <span>Add the Firebase configuration in `.env.local`, deploy the Firestore rules, and seed the catalog to load live products.</span>}
           </div>
+        ) : products.length ? (
+          <>
+            <div className="product-grid">
+              {products.map((product, index) => (
+                <article className="product-card" key={product.id}>
+                  <a className="product-detail-link" href={`/products/${encodeURIComponent(product.id)}`} aria-label={`View ${product.name}`}>
+                    <ProductArtwork index={index} product={product} />
+                  </a>
+                  <div className="product-info">
+                    <div className="product-title-row">
+                      <h3><a href={`/products/${encodeURIComponent(product.id)}`}>{product.name}</a></h3>
+                      <span className="stock-note">{product.stock > 0 ? `${product.stock} left` : "Sold out"}</span>
+                    </div>
+                    <div className="product-meta">
+                      <span>{product.category}</span>
+                      <span className="price">{formatPrice(product.price)}</span>
+                    </div>
+                    <p className="product-description">{product.description}</p>
+                    <button
+                      className="add-product-button"
+                      disabled={product.stock < 1}
+                      onClick={() => addToCart(product)}
+                      type="button"
+                    >
+                      {product.stock < 1 ? "Sold out" : "Add to bag"} <span>+</span>
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+            {nextCursor && (
+              <button className="load-more-button" disabled={catalogState === "loading-more"} onClick={loadMoreProducts} type="button">
+                {catalogState === "loading-more" ? "Loading…" : "Load more"}
+              </button>
+            )}
+            {catalogError && <p className="inline-error" role="alert">{catalogError}</p>}
+          </>
+        ) : catalogState === "loading" ? (
+          <p className="loading-message">Finding the good things…</p>
         ) : (
           <div className="empty-results">
             <span>⌕</span>
-            <h3>Nothing in this little corner yet.</h3>
-            <p>Try a different search or browse everything we have.</p>
-            <button onClick={() => { setSearch(""); setActiveCategory("Everything"); }} type="button">
-              Show all products
-            </button>
+            <h3>{search ? "No products matched that search." : "The catalog is waiting for its first products."}</h3>
+            <p>{search ? "Try another search or choose a different category." : "An authorized store admin can add products from the admin dashboard."}</p>
+            {search && <button onClick={() => { setSearch(""); setActiveCategory("Everything"); }} type="button">Show all products</button>}
           </div>
         )}
       </section>
@@ -376,7 +400,7 @@ export default function Home() {
 
       <footer className="site-footer" id="footer">
         <div>
-          <a className="wordmark footer-wordmark" href="#">apnology<span>.</span></a>
+          <Link className="wordmark footer-wordmark" href="/">apnology<span>.</span></Link>
           <p>Good things, for everyday living.</p>
         </div>
         <div className="footer-note">Made with care in Bangladesh <span>✳</span></div>
@@ -405,34 +429,52 @@ export default function Home() {
               <>
                 <div className="cart-items">
                   {cart.map((item) => {
-                    const product = products.find((entry) => entry.id === item.id);
-                    if (!product) return null;
+                    const product = cartProducts[item.productId];
                     return (
-                      <div className="cart-item" key={item.id}>
-                        <div className={`cart-thumbnail ${product.color}`}><span>{product.icon}</span></div>
-                        <div className="cart-item-copy">
-                          <h3>{product.name}</h3>
-                          <span>{formatPrice(product.price)}</span>
-                          <div className="quantity-control">
-                            <button aria-label={`Decrease ${product.name} quantity`} onClick={() => changeQuantity(item.id, -1)} type="button">−</button>
-                            <span>{item.quantity}</span>
-                            <button aria-label={`Increase ${product.name} quantity`} onClick={() => changeQuantity(item.id, 1)} type="button">+</button>
-                          </div>
+                      <div className="cart-item" key={item.productId}>
+                        <div className={`cart-thumbnail ${product ? "mint" : "sand"}`}>
+                          <span>{product?.name?.slice(0, 1) || "?"}</span>
                         </div>
-                        <button aria-label={`Remove ${product.name}`} className="remove-item" onClick={() => updateCart((current) => current.filter((entry) => entry.id !== item.id))} type="button">×</button>
+                        <div className="cart-item-copy">
+                          <h3>{product?.name || "Product unavailable"}</h3>
+                          <span>{product ? formatPrice(product.price) : cartError || "Checking current availability…"}</span>
+                          {product && (
+                            <div className="quantity-control">
+                              <button aria-label={`Decrease ${product.name} quantity`} disabled={item.quantity <= 1} onClick={() => changeQuantity(item.productId, -1)} type="button">−</button>
+                              <span>{item.quantity}</span>
+                              <button aria-label={`Increase ${product.name} quantity`} disabled={item.quantity >= Math.min(product.stock, 10)} onClick={() => changeQuantity(item.productId, 1)} type="button">+</button>
+                            </div>
+                          )}
+                          {product && product.stock < item.quantity && <span className="inline-error">Only {product.stock} in stock</span>}
+                        </div>
+                        <button aria-label={`Remove ${product?.name || "unavailable product"}`} className="remove-item" onClick={() => updateCart((current) => current.filter((entry) => entry.productId !== item.productId))} type="button">×</button>
                       </div>
                     );
                   })}
                 </div>
                 <div className="drawer-summary">
-                  <p><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></p>
-                  <p><span>Delivery</span><strong>{deliveryFee ? formatPrice(deliveryFee) : "Free"}</strong></p>
+                  <p><span>Estimated subtotal</span><strong>{formatPrice(subtotal)}</strong></p>
+                  <p><span>Estimated delivery</span><strong>{deliveryFee ? formatPrice(deliveryFee) : "Free"}</strong></p>
                   {deliveryFee > 0 && <div className="delivery-hint">Add {formatPrice(3000 - subtotal)} more for free delivery.</div>}
-                  <p className="total-line"><span>Total</span><strong>{formatPrice(subtotal + deliveryFee)}</strong></p>
-                  <button className="checkout-button" onClick={() => { setCartOpen(false); setCheckoutOpen(true); }} type="button">
-                    Continue to checkout <span>→</span>
-                  </button>
-                  <p className="cod-note">Cash on delivery · No payment needed now</p>
+                  <p className="total-line"><span>Estimated total</span><strong>{formatPrice(subtotal + deliveryFee)}</strong></p>
+                  {cartError && <p className="inline-error" role="alert">{cartError}</p>}
+                  {user ? (
+                    <button
+                      className="checkout-button"
+                      disabled={!allCartItemsAvailable || !cartProducts || pricedItems.length !== cart.length}
+                      onClick={() => {
+                        setCustomer((current) => ({ ...current, name: current.name || user.displayName || "" }));
+                        setCheckoutError("");
+                        setCheckoutOpen(true);
+                      }}
+                      type="button"
+                    >
+                      Continue to checkout <span>→</span>
+                    </button>
+                  ) : (
+                    <a className="checkout-button" href="/login">Sign in to checkout <span>→</span></a>
+                  )}
+                  <p className="cod-note">Cash on delivery · Prices and stock are rechecked at checkout</p>
                 </div>
               </>
             )}
@@ -449,22 +491,25 @@ export default function Home() {
               <div><p className="eyebrow">ALMOST YOURS</p><h2 id="checkout-title">Delivery details</h2></div>
               <button aria-label="Close checkout" className="icon-button" onClick={() => setCheckoutOpen(false)} type="button">×</button>
             </div>
-            <form className="checkout-form" onSubmit={placeDemoOrder}>
+            <form className="checkout-form" onSubmit={placeOrder}>
               <label>
                 Full name
                 <input autoComplete="name" minLength="2" onChange={(event) => setCustomer({ ...customer, name: event.target.value })} required value={customer.name} />
               </label>
               <label>
                 Phone number
-                <input autoComplete="tel" inputMode="tel" pattern="[\+]?[0-9\s-]{8,15}" placeholder="01XXXXXXXXX" onChange={(event) => setCustomer({ ...customer, phone: event.target.value })} required value={customer.phone} />
+                <input autoComplete="tel" inputMode="tel" pattern="[\+]?[0-9\s-]{8,20}" placeholder="01XXXXXXXXX" onChange={(event) => setCustomer({ ...customer, phone: event.target.value })} required value={customer.phone} />
               </label>
               <label>
                 Delivery address
                 <textarea autoComplete="street-address" minLength="8" onChange={(event) => setCustomer({ ...customer, address: event.target.value })} required rows="3" value={customer.address} />
               </label>
-              <div className="checkout-total"><span>Total due on delivery</span><strong>{formatPrice(subtotal + deliveryFee)}</strong></div>
-              <div className="demo-warning"><span>ⓘ</span> Demo checkout — this order is saved only in this browser. Live order processing is not connected yet.</div>
-              <button className="checkout-button" type="submit">Place demo order <span>→</span></button>
+              <div className="checkout-total"><span>Estimated total due on delivery</span><strong>{formatPrice(subtotal + deliveryFee)}</strong></div>
+              {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
+              <button className="checkout-button" disabled={checkoutBusy || !allCartItemsAvailable} type="submit">
+                {checkoutBusy ? "Placing order…" : "Place COD order"} <span>→</span>
+              </button>
+              <p className="cod-note">Your order total and stock are verified securely before it is created.</p>
             </form>
           </section>
         </div>
@@ -476,10 +521,10 @@ export default function Home() {
         }}>
           <section aria-labelledby="order-success-title" aria-modal="true" className="success-modal" role="dialog">
             <div className="success-mark">✓</div>
-            <p className="eyebrow">DEMO ORDER SAVED</p>
-            <h2 id="order-success-title">Thanks, {orderComplete.customer.name.split(" ")[0]}.</h2>
-            <p>Your demo reference is <strong>{orderComplete.id}</strong>. This order is stored in this browser only — the store owner has not received it.</p>
-            <button className="primary-button" onClick={() => setOrderComplete(null)} type="button">Back to the good stuff <span>↗</span></button>
+            <p className="eyebrow">ORDER RECEIVED</p>
+            <h2 id="order-success-title">Thanks, {customer.name.split(" ")[0] || user?.displayName || "there"}.</h2>
+            <p>Your order <strong>{orderComplete.id}</strong> is confirmed as pending. Pay {formatPrice(orderComplete.total)} by cash on delivery.</p>
+            <a className="primary-button" href="/account/orders">Track your order <span>↗</span></a>
           </section>
         </div>
       )}

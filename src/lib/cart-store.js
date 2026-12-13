@@ -1,0 +1,51 @@
+export const CART_KEY = "apnology-cart-v2";
+const CART_EVENT = "apnology-cart-change";
+
+export function subscribeToCart(callback) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(CART_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(CART_EVENT, callback);
+  };
+}
+
+export function getCartSnapshot() {
+  return localStorage.getItem(CART_KEY) || "[]";
+}
+
+export function getServerCartSnapshot() {
+  return "[]";
+}
+
+export function parseCart(snapshot) {
+  try {
+    const savedCart = JSON.parse(snapshot);
+    if (!Array.isArray(savedCart)) return [];
+    const uniqueProducts = new Set();
+    return savedCart.filter((item) => {
+      if (
+        !item ||
+        typeof item.productId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(item.productId) ||
+        !Number.isInteger(item.quantity) ||
+        item.quantity < 1 ||
+        item.quantity > 10 ||
+        uniqueProducts.has(item.productId)
+      ) {
+        return false;
+      }
+      uniqueProducts.add(item.productId);
+      return true;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function updateCart(updater) {
+  const current = parseCart(getCartSnapshot());
+  const next = typeof updater === "function" ? updater(current) : updater;
+  localStorage.setItem(CART_KEY, JSON.stringify(next));
+  window.dispatchEvent(new Event(CART_EVENT));
+}
