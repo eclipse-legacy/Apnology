@@ -1,5 +1,7 @@
 import { getAdminDb } from "@/lib/firebase/admin";
 import { ApiError, errorResponse } from "@/lib/server/api-error";
+import { matchesPriceRange } from "@/lib/pricing";
+import { MAX_PRICE } from "@/lib/server/validation";
 
 export const runtime = "nodejs";
 
@@ -12,6 +14,7 @@ function serializeProduct(snapshot) {
     category: data.category,
     description: data.description || "",
     price: data.price,
+    discountPercent: Number.isSafeInteger(data.discountPercent) ? data.discountPercent : 0,
     stock: data.stock,
     imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [],
     isActive: data.isActive === true,
@@ -41,6 +44,17 @@ export async function GET(request) {
     const search = (params.get("q") || "").trim().toLowerCase().slice(0, 80);
     const limit = Math.min(Math.max(Number(params.get("limit")) || 24, 1), 30);
     const cursor = params.get("cursor");
+    const minPriceParam = params.get("minPrice");
+    const maxPriceParam = params.get("maxPrice");
+    const minPrice = minPriceParam === null || minPriceParam === "" ? null : Number(minPriceParam);
+    const maxPrice = maxPriceParam === null || maxPriceParam === "" ? null : Number(maxPriceParam);
+    if (
+      (minPrice !== null && (!Number.isSafeInteger(minPrice) || minPrice < 0 || minPrice > MAX_PRICE)) ||
+      (maxPrice !== null && (!Number.isSafeInteger(maxPrice) || maxPrice < 0 || maxPrice > MAX_PRICE)) ||
+      (minPrice !== null && maxPrice !== null && minPrice > maxPrice)
+    ) {
+      throw new ApiError(400, "invalid_price_filter", "The selected price range is invalid.");
+    }
 
     let query = db.collection("products").where("isActive", "==", true);
     if (category) query = query.where("category", "==", category);
@@ -55,17 +69,52 @@ export async function GET(request) {
       query = query.orderBy("name").orderBy("__name__");
     }
 
+    let cursorSnapshot = null;
     if (cursor) {
-      const cursorSnapshot = await db.collection("products").doc(cursor).get();
+      cursorSnapshot = await db.collection("products").doc(cursor).get();
       if (!cursorSnapshot.exists || cursorSnapshot.get("isActive") !== true) {
         throw new ApiError(400, "invalid_cursor", "Product page cursor is invalid.");
       }
-      query = query.startAfter(cursorSnapshot);
     }
 
-    const snapshot = await query.limit(limit + 1).get();
-    const hasMore = snapshot.docs.length > limit;
-    const page = snapshot.docs.slice(0, limit);
+    let page;
+    let hasMore;
+    if (minPrice !== null || maxPrice !== null) {
+      const matches = [];
+      let scanCursor = cursorSnapshot;
+      hasMore = false;
+      while (matches.length <= limit) {
+        let scanQuery = query;
+        if (scanCursor) scanQuery = scanQuery.startAfter(scanCursor);
+        const batch = await scanQuery.limit(100).get();
+        if (!batch.docs.length) break;
+        for (const document of batch.docs) {
+          scanCursor = document;
+          const product = document.data();
+          const discountPercent =
+            Number.isSafeInteger(product.discountPercent) ? product.discountPercent : 0;
+          const inPriceRange = matchesPriceRange(
+            product.price,
+            discountPercent,
+            minPrice,
+            maxPrice,
+          );
+          if (!inPriceRange) continue;
+          matches.push(document);
+          if (matches.length > limit) {
+            hasMore = true;
+            break;
+          }
+        }
+        if (hasMore || batch.docs.length < 100) break;
+      }
+      page = matches.slice(0, limit);
+    } else {
+      const paginatedQuery = cursorSnapshot ? query.startAfter(cursorSnapshot) : query;
+      const snapshot = await paginatedQuery.limit(limit + 1).get();
+      hasMore = snapshot.docs.length > limit;
+      page = snapshot.docs.slice(0, limit);
+    }
     return Response.json(
       {
         products: page.map(serializeProduct),

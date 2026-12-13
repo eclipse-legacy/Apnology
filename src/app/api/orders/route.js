@@ -3,11 +3,10 @@ import { ApiError, errorResponse, readJson } from "@/lib/server/api-error";
 import { requireUser } from "@/lib/server/auth";
 import { serializeOrder } from "@/lib/server/orders";
 import { validateOrderInput } from "@/lib/server/validation";
+import { getDiscountedPrice } from "@/lib/pricing";
+import { resolveShippingSettings } from "@/lib/server/store-settings";
 
 export const runtime = "nodejs";
-
-const DEFAULT_SHIPPING_FEE = 80;
-const DEFAULT_FREE_SHIPPING_THRESHOLD = 3000;
 
 export async function GET(request) {
   try {
@@ -27,17 +26,27 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
-    const user = await requireUser(request);
-    const input = validateOrderInput(await readJson(request));
+    const user = request.headers.get("authorization")
+      ? await requireUser(request)
+      : null;
+    const input = validateOrderInput(await readJson(request), !user);
     const db = getAdminDb();
     const orderRef = db
       .collection("orders")
-      .doc(`${user.uid}_${input.idempotencyKey}`);
+      .doc(user ? `${user.uid}_${input.idempotencyKey}` : `guest_${input.idempotencyKey}`);
 
     const result = await db.runTransaction(async (transaction) => {
       const existingOrder = await transaction.get(orderRef);
       if (existingOrder.exists) {
-        return { order: serializeOrder(existingOrder), reused: true };
+        if (user) return { order: serializeOrder(existingOrder), reused: true };
+        return {
+          order: {
+            id: orderRef.id,
+            total: existingOrder.get("total"),
+            status: existingOrder.get("status"),
+          },
+          reused: true,
+        };
       }
 
       const productRefs = input.items.map(({ productId }) =>
@@ -55,39 +64,51 @@ export async function POST(request) {
         }
         const stock = snapshot.get("stock");
         const price = snapshot.get("price");
+        const product = snapshot.data();
+        const discountPercent = Number.isSafeInteger(product.discountPercent)
+          ? product.discountPercent
+          : 0;
         if (!Number.isSafeInteger(stock) || stock < item.quantity) {
           throw new ApiError(409, "insufficient_stock", `${snapshot.get("name")} does not have enough stock.`);
         }
-        if (!Number.isSafeInteger(price) || price < 1) {
+        if (!Number.isSafeInteger(price) || price < 1 || discountPercent < 0 || discountPercent > 100) {
           throw new ApiError(409, "invalid_product_price", "A product price is not valid.");
         }
-        const product = snapshot.data();
+        const discountedPrice = getDiscountedPrice(price, discountPercent);
         return {
           productId: snapshot.id,
           name: product.name,
-          price,
+          price: discountedPrice,
+          originalPrice: price,
+          discountPercent,
           quantity: item.quantity,
           imageUrl: Array.isArray(product.imageUrls) ? product.imageUrls[0] || null : null,
-          lineTotal: price * item.quantity,
+          lineTotal: discountedPrice * item.quantity,
+          lineDiscount: (price - discountedPrice) * item.quantity,
           stock,
           ref: snapshot.ref,
         };
       });
 
       const subtotal = currentItems.reduce((sum, item) => sum + item.lineTotal, 0);
-      const shippingFee = Number.isSafeInteger(settings.shippingFee) && settings.shippingFee >= 0
-        ? settings.shippingFee
-        : DEFAULT_SHIPPING_FEE;
-      const freeThreshold = Number.isSafeInteger(settings.freeShippingThreshold) && settings.freeShippingThreshold >= 0
-        ? settings.freeShippingThreshold
-        : DEFAULT_FREE_SHIPPING_THRESHOLD;
-      const deliveryFee = subtotal >= freeThreshold ? 0 : shippingFee;
+      const { insideDhakaFee, outsideDhakaFee } = resolveShippingSettings(settings);
+      const deliveryFee = input.customer.deliveryArea === "inside_dhaka"
+        ? insideDhakaFee
+        : outsideDhakaFee;
+      const grossSubtotal = currentItems.reduce(
+        (sum, item) => sum + item.originalPrice * item.quantity,
+        0,
+      );
+      const discountTotal = grossSubtotal - subtotal;
       const now = Timestamp.now();
       const order = {
-        userId: user.uid,
+        userId: user?.uid || null,
+        guestCheckout: !user,
         customer: input.customer,
         items: currentItems.map(({ ref, stock, ...item }) => item),
         subtotal,
+        grossSubtotal,
+        discountTotal,
         deliveryFee,
         total: subtotal + deliveryFee,
         currency: "BDT",
@@ -99,7 +120,7 @@ export async function POST(request) {
         updatedAt: now,
         statusHistory: [{
           status: "pending",
-          actorUid: user.uid,
+          actorUid: user?.uid || null,
           at: now,
         }],
       };

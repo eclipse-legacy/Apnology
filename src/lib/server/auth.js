@@ -1,5 +1,6 @@
 import { getAdminAuth } from "@/lib/firebase/admin";
 import { ApiError } from "@/lib/server/api-error";
+import { requireVerifiedEmail } from "@/lib/server/email-verification";
 
 const VALID_ROLES = new Set(["customer", "admin", "super_admin"]);
 
@@ -33,6 +34,7 @@ export async function requireUser(request, allowedRoles = ["customer"]) {
   if (claims.suspended === true) {
     throw new ApiError(403, "account_suspended", "This account is suspended.");
   }
+  requireVerifiedEmail(claims);
 
   const role = claims.role || "customer";
   if (!VALID_ROLES.has(role) || !allowedRoles.includes(role)) {

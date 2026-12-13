@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useAuth } from "@/components/auth-provider";
+import SignOutButton from "@/components/sign-out-button";
 
 function authErrorMessage(error) {
   switch (error?.code) {
@@ -19,6 +20,8 @@ function authErrorMessage(error) {
       return "Choose a password with at least 8 characters.";
     case "auth/too-many-requests":
       return "There have been too many attempts. Try again later.";
+    case "auth/operation-not-allowed":
+      return "Enable Email/Password sign-in in Firebase Authentication.";
     default:
       return "We could not complete authentication. Check your Firebase setup and try again.";
   }
@@ -26,7 +29,18 @@ function authErrorMessage(error) {
 
 export default function LoginPage() {
   const router = useRouter();
-  const { configured, loading, user, role, signIn, register, resetPassword, signOutUser } = useAuth();
+  const {
+    configured,
+    loading,
+    user,
+    role,
+    signIn,
+    register,
+    resetPassword,
+    sendVerificationEmail,
+    refreshVerificationStatus,
+    signOutUser,
+  } = useAuth();
   const [mode, setMode] = useState("signin");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -43,9 +57,18 @@ export default function LoginPage() {
     try {
       if (mode === "register") {
         await register(name.trim(), email.trim(), password);
-        router.push("/account/orders");
+        await signOutUser();
+        setMode("signin");
+        setPassword("");
+        setMessage(`A verification link was sent to ${email.trim()}. Verify your email before signing in.`);
       } else {
         const credential = await signIn(email.trim(), password);
+        if (!credential.user.emailVerified) {
+          await sendVerificationEmail(credential.user);
+          await signOutUser();
+          setMessage(`Your email is not verified yet. We sent a verification link to ${email.trim()}.`);
+          return;
+        }
         const token = await credential.user.getIdTokenResult();
         router.push(
           token.claims.role === "admin" || token.claims.role === "super_admin"
@@ -78,6 +101,38 @@ export default function LoginPage() {
     }
   }
 
+  async function resendVerification() {
+    setError("");
+    setMessage("");
+    setBusy(true);
+    try {
+      await sendVerificationEmail(user);
+      setMessage(`A verification link was sent to ${user.email}.`);
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkVerification() {
+    setError("");
+    setMessage("");
+    setBusy(true);
+    try {
+      const verified = await refreshVerificationStatus(user);
+      if (!verified) {
+        setMessage("Email is not verified yet. Open the link in your inbox, then check again.");
+        return;
+      }
+      router.replace(role === "admin" || role === "super_admin" ? "/admin" : "/account/orders");
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="account-page">
       <header className="account-header">
@@ -86,7 +141,19 @@ export default function LoginPage() {
       </header>
       <section className="account-card">
         <p className="eyebrow">{user ? "YOUR ACCOUNT" : "WELCOME TO APNOLOGY"}</p>
-        {user ? (
+        {user && !user.emailVerified ? (
+          <>
+            <h1>Verify your email.</h1>
+            <p className="account-description">Verify {user.email} before using account features. Check your inbox, including the spam folder.</p>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            {message && <p className="form-success" role="status">{message}</p>}
+            <div className="verification-actions">
+              <button className="checkout-button" disabled={busy} onClick={resendVerification} type="button">Resend verification email <span>→</span></button>
+              <button className="secondary-button" disabled={busy} onClick={checkVerification} type="button">I&apos;ve verified my email</button>
+              <SignOutButton />
+            </div>
+          </>
+        ) : user ? (
           <>
             <h1>You&apos;re signed in.</h1>
             <p className="account-description">{user.email} · {role.replace("_", " ")}</p>
@@ -94,7 +161,8 @@ export default function LoginPage() {
               <Link className="checkout-button account-action" href={role === "admin" || role === "super_admin" ? "/admin" : "/account/orders"}>
                 {role === "admin" || role === "super_admin" ? "Open admin dashboard" : "View your orders"} <span>→</span>
               </Link>
-              <button className="text-button" onClick={async () => { await signOutUser(); setMessage("You have signed out."); }} type="button">Sign out</button>
+              <Link className="text-button" href="/account/profile">Profile &amp; security</Link>
+              <SignOutButton />
             </div>
           </>
         ) : (

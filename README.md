@@ -4,13 +4,15 @@ Apnology is a JavaScript Next.js e-commerce MVP for Bangladesh, based on `Ecomme
 
 ## What is implemented
 
-- Responsive storefront, Firestore-backed product detail pages, category filters, search, and cursor pagination
-- Firebase email/password registration, sign-in, and password reset
+- Responsive storefront, Firestore-backed product detail pages, category and sale-price filters, search, and cursor pagination
+- Firebase email/password registration with required email verification, sign-in, and password reset
 - Browser-persistent cart; current prices and stock are reloaded before checkout
-- Authenticated cash-on-delivery checkout with server-calculated totals, stock checks, atomic inventory decrement, and idempotent order creation
-- Customer profile and up to five saved delivery addresses, order history, status tracking, and eligible order cancellation
-- Role-protected admin catalog, inventory and order workflows; Super Admin-only delivery settings
-- Short-lived, staff-authorized Cloudflare R2 image upload URLs
+- Authenticated and guest cash-on-delivery checkout with server-calculated totals, stock checks, atomic inventory decrement, and idempotent order creation
+- Customer profile and up to five saved delivery addresses, password updates, order history, status tracking, and eligible order cancellation
+- Reauthenticated self-service account deletion; order records are retained with customer details and UID-based links anonymized
+- Verified email is required for account features and signed-in checkout; guest checkout remains available
+- Role-protected admin catalog, inventory, percentage discounts, and order workflows; Super Admin-configurable Inside/Outside Dhaka delivery fees
+- Up to eight product images, uploaded through short-lived, staff-authorized Cloudflare R2 URLs and shown in a product gallery
 - Firestore rules deny all direct client reads and writes; the server uses Firebase Admin credentials
 - Audit records for product, order, delivery-setting, and bootstrap role changes
 
@@ -54,7 +56,9 @@ Use Node.js 20.9 or newer.
 
 Create an R2 bucket and an S3 API token with access limited to that bucket. Set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_PUBLIC_BASE_URL` in `.env.local`. `R2_PUBLIC_BASE_URL` must be an HTTPS public bucket/custom-domain base URL.
 
-Configure bucket CORS to allow `PUT` from the exact storefront origins and allow the `Content-Type` request header. The app creates random object keys and 5-minute signed upload URLs, limited to JPEG, PNG, WebP, or AVIF files up to 8 MB.
+Configure bucket CORS to allow `PUT` from the exact storefront origins and allow the `Content-Type` request header. The app creates random object keys and 5-minute signed upload URLs, limited to JPEG, PNG, WebP, or AVIF files up to 8 MB each. Admins can attach up to eight images per product.
+
+Products can have a 0–100% discount. The storefront, cart, and server-verified COD checkout use the rounded whole-BDT sale price; the original price and discount are retained in order snapshots. Customers choose Inside Dhaka or Outside Dhaka at checkout. Super Admins configure each delivery fee; defaults are ৳80 and ৳120 respectively, and delivery is charged on every order.
 
 ## Server and hosting
 
@@ -64,4 +68,4 @@ Add platform-level rate limiting for public and authenticated API routes before 
 
 ## Remaining SRS work
 
-This covers the core must-have shopping and order-management slice, not every SRS release. Returns/refunds, sales analytics and exports, reviews, notifications, theme customization, audit-log viewing, and a Super Admin UI for account/role management remain to be built. Staff roles can currently be assigned with the trusted CLI script. Account suspension, multi-region shipping policies, and production rate limiting also need completion before a production launch.
+This covers the core must-have shopping and order-management slice, not every SRS release. Returns/refunds, sales analytics and exports, reviews, notifications, theme customization, audit-log viewing, and a Super Admin UI for account/role management remain to be built. Staff roles can currently be assigned with the trusted CLI script. Account suspension and production rate limiting also need completion before a production launch.

@@ -1,24 +1,16 @@
 import { getAdminDb, FieldValue } from "@/lib/firebase/admin";
 import { ApiError, errorResponse, readJson } from "@/lib/server/api-error";
 import { requireUser } from "@/lib/server/auth";
+import { resolveShippingSettings } from "@/lib/server/store-settings";
 
 export const runtime = "nodejs";
-
-const DEFAULTS = {
-  shippingFee: 80,
-  freeShippingThreshold: 3000,
-};
 
 export async function GET(request) {
   try {
     await requireUser(request, ["super_admin"]);
     const snapshot = await getAdminDb().collection("settings").doc("store").get();
     const settings = snapshot.exists ? snapshot.data() : {};
-    return Response.json({
-      shippingFee: settings.shippingFee ?? DEFAULTS.shippingFee,
-      freeShippingThreshold:
-        settings.freeShippingThreshold ?? DEFAULTS.freeShippingThreshold,
-    });
+    return Response.json(resolveShippingSettings(settings));
   } catch (error) {
     return errorResponse(error);
   }
@@ -28,7 +20,7 @@ export async function PATCH(request) {
   try {
     const user = await requireUser(request, ["super_admin"]);
     const input = await readJson(request);
-    const allowedKeys = ["shippingFee", "freeShippingThreshold"];
+    const allowedKeys = ["insideDhakaFee", "outsideDhakaFee"];
     if (
       !input ||
       typeof input !== "object" ||
@@ -66,7 +58,8 @@ export async function PATCH(request) {
         timestamp: now,
       });
     });
-    return Response.json({ ...DEFAULTS, ...changes });
+    const savedSnapshot = await db.collection("settings").doc("store").get();
+    return Response.json(resolveShippingSettings(savedSnapshot.data()));
   } catch (error) {
     return errorResponse(error);
   }

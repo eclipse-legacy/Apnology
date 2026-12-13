@@ -13,6 +13,7 @@ function serializeProduct(snapshot) {
     category: data.category,
     description: data.description || "",
     price: data.price,
+    discountPercent: Number.isSafeInteger(data.discountPercent) ? data.discountPercent : 0,
     stock: data.stock,
     imageUrls: data.imageUrls || [],
     isActive: data.isActive === true,

@@ -1,6 +1,7 @@
-import { getAdminDb, FieldValue } from "@/lib/firebase/admin";
+import { getAdminAuth, getAdminDb, FieldValue } from "@/lib/firebase/admin";
 import { ApiError, errorResponse, readJson } from "@/lib/server/api-error";
 import { requireUser } from "@/lib/server/auth";
+import { anonymizeOrderData, hasRecentAuthentication } from "@/lib/server/account-data";
 
 export const runtime = "nodejs";
 
@@ -40,7 +41,7 @@ function validateProfile(input) {
 
 export async function GET(request) {
   try {
-    const user = await requireUser(request);
+    const user = await requireUser(request, ["customer", "admin", "super_admin"]);
     const snapshot = await getAdminDb().collection("users").doc(user.uid).get();
     const data = snapshot.exists ? snapshot.data() : {};
     return Response.json({
@@ -56,7 +57,7 @@ export async function GET(request) {
 
 export async function PATCH(request) {
   try {
-    const user = await requireUser(request);
+    const user = await requireUser(request, ["customer", "admin", "super_admin"]);
     const profile = validateProfile(await readJson(request));
     const db = getAdminDb();
     await db.collection("users").doc(user.uid).set(
@@ -68,6 +69,46 @@ export async function PATCH(request) {
       { merge: true },
     );
     return Response.json(profile);
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function DELETE(request) {
+  try {
+    const user = await requireUser(request, ["customer", "admin", "super_admin"]);
+    if (!hasRecentAuthentication(user.claims.auth_time)) {
+      throw new ApiError(
+        401,
+        "recent_login_required",
+        "Re-enter your current password and try deleting your account again.",
+      );
+    }
+
+    const db = getAdminDb();
+    while (true) {
+      const snapshot = await db.collection("orders")
+        .where("userId", "==", user.uid)
+        .limit(200)
+        .get();
+      if (snapshot.empty) break;
+
+      const batch = db.batch();
+      snapshot.docs.forEach((orderSnapshot) => {
+        const order = orderSnapshot.data();
+        const replacement = {
+          ...anonymizeOrderData(order),
+          accountDeletedAt: FieldValue.serverTimestamp(),
+        };
+        batch.create(db.collection("orders").doc(), replacement);
+        batch.delete(orderSnapshot.ref);
+      });
+      await batch.commit();
+    }
+
+    await db.collection("users").doc(user.uid).delete();
+    await getAdminAuth().deleteUser(user.uid);
+    return Response.json({ deleted: true });
   } catch (error) {
     return errorResponse(error);
   }

@@ -15,6 +15,21 @@ export function errorResponse(error) {
     );
   }
 
+  if (
+    error?.code === 9 &&
+    /requires an index/i.test(`${error.message || ""} ${error.details || ""}`)
+  ) {
+    return Response.json(
+      {
+        error: {
+          code: "firestore_index_required",
+          message: "A Firestore index is missing or still building. Deploy the indexes and retry.",
+        },
+      },
+      { status: 503 },
+    );
+  }
+
   console.error("Unhandled API error", error);
   return Response.json(
     {

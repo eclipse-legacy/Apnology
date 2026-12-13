@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { useAuth } from "@/components/auth-provider";
+import AccountMenu from "@/components/account-menu";
 import { apiRequest } from "@/lib/api-client";
+import { getDiscountedPrice } from "@/lib/pricing";
 import { getCartSnapshot, getServerCartSnapshot, parseCart, subscribeToCart, updateCart } from "@/lib/cart-store";
 
 function formatPrice(amount) {
@@ -13,12 +14,12 @@ function formatPrice(amount) {
 
 export default function ProductPage() {
   const { productId } = useParams();
-  const { user } = useAuth();
   const cartSnapshot = useSyncExternalStore(subscribeToCart, getCartSnapshot, getServerCartSnapshot);
   const [product, setProduct] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
+  const [selectedImage, setSelectedImage] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -30,6 +31,7 @@ export default function ProductPage() {
           return;
         }
         setProduct(foundProduct);
+        setSelectedImage(0);
       })
       .catch((requestError) => {
         if (requestError.name !== "AbortError") setError(requestError.message);
@@ -67,7 +69,7 @@ export default function ProductPage() {
           <Link href="/#story">Our approach</Link>
         </nav>
         <div className="header-actions">
-          <Link className="account-link" href={user ? "/account/orders" : "/login"}>{user ? "Account" : "Sign in"}</Link>
+          <AccountMenu />
           <Link className="bag-button" href="/#shop">Bag <span className="bag-count">{cartCount}</span></Link>
         </div>
       </header>
@@ -79,13 +81,39 @@ export default function ProductPage() {
           <div className="configuration-alert" role="alert">{error}<p><Link href="/#shop">Back to the collection →</Link></p></div>
         ) : product && (
           <div className="product-detail-grid">
-            <div className="product-detail-art" style={product.imageUrls?.[0] ? { backgroundImage: `url("${product.imageUrls[0]}")` } : undefined}>
-              {!product.imageUrls?.[0] && <span>{product.name.slice(0, 1).toUpperCase()}</span>}
+            <div className="product-detail-gallery">
+              <div
+                aria-label={`${product.name}, image ${selectedImage + 1}`}
+                className="product-detail-art"
+                role="img"
+                style={product.imageUrls?.[selectedImage] ? { backgroundImage: `url("${product.imageUrls[selectedImage]}")` } : undefined}
+              >
+                {!product.imageUrls?.[selectedImage] && <span>{product.name.slice(0, 1).toUpperCase()}</span>}
+              </div>
+              {product.imageUrls?.length > 1 && (
+                <div className="product-image-thumbnails" aria-label="Product images">
+                  {product.imageUrls.map((imageUrl, index) => (
+                    <button
+                      aria-label={`Show product image ${index + 1}`}
+                      aria-pressed={selectedImage === index}
+                      className={selectedImage === index ? "selected" : ""}
+                      key={`${imageUrl}-${index}`}
+                      onClick={() => setSelectedImage(index)}
+                      style={{ backgroundImage: `url("${imageUrl}")` }}
+                      type="button"
+                    />
+                  ))}
+                </div>
+              )}
             </div>
             <section className="product-detail-copy">
               <p className="eyebrow">{product.category.toUpperCase()}</p>
               <h1>{product.name}</h1>
-              <p className="product-detail-price">{formatPrice(product.price)} <span>BDT</span></p>
+              <p className="product-detail-price">
+                {formatPrice(getDiscountedPrice(product.price, product.discountPercent))}
+                {product.discountPercent > 0 && <del>{formatPrice(product.price)}</del>}
+                <span>BDT{product.discountPercent > 0 ? ` · ${product.discountPercent}% off` : ""}</span>
+              </p>
               <p className="product-detail-description">{product.description || "A considered essential for everyday living."}</p>
               <p className="product-detail-stock">{product.stock > 0 ? `${product.stock} in stock` : "Currently unavailable"}</p>
               <button className="checkout-button detail-add-button" disabled={product.stock < 1} onClick={addToCart} type="button">

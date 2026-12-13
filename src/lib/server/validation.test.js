@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { errorResponse } from "./api-error.js";
 import { validateOrderInput, validateProductInput } from "./validation.js";
 
 const validOrder = {
@@ -9,6 +10,7 @@ const validOrder = {
     name: "Apnology Customer",
     phone: "+8801712345678",
     address: "12 Example Road, Dhaka",
+    deliveryArea: "inside_dhaka",
   },
 };
 
@@ -50,6 +52,29 @@ test("checkout validation rejects malformed customer phone numbers", () => {
   );
 });
 
+test("checkout validation requires a supported delivery area", () => {
+  assert.equal(validateOrderInput(validOrder).customer.deliveryArea, "inside_dhaka");
+  assert.throws(
+    () => validateOrderInput({
+      ...validOrder,
+      customer: { ...validOrder.customer, deliveryArea: "Chittagong" },
+    }),
+    { code: "invalid_input" },
+  );
+});
+
+test("guest checkout requires an unpredictable UUID request key", () => {
+  const guestOrder = {
+    ...validOrder,
+    idempotencyKey: "9ef9c077-773f-42c1-8c8f-6839d724d31f",
+  };
+  assert.equal(validateOrderInput(guestOrder, true).idempotencyKey, guestOrder.idempotencyKey);
+  assert.throws(
+    () => validateOrderInput({ ...guestOrder, idempotencyKey: "easy-to-guess-order-key" }, true),
+    { code: "invalid_input" },
+  );
+});
+
 test("product validation rejects insecure image URLs and invalid stock", () => {
   assert.throws(
     () => validateProductInput({
@@ -70,4 +95,61 @@ test("product validation rejects insecure image URLs and invalid stock", () => {
     }),
     { code: "invalid_input" },
   );
+});
+
+test("product validation accepts discounts from zero through one hundred percent", () => {
+  const product = validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    price: 2500,
+    discountPercent: 20,
+    stock: 3,
+    imageUrls: [],
+  });
+  assert.equal(product.discountPercent, 20);
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      discountPercent: 101,
+      stock: 3,
+    }),
+    { code: "invalid_input" },
+  );
+});
+
+test("product validation supports up to eight HTTPS images", () => {
+  const imageUrls = Array.from({ length: 8 }, (_, index) => `https://images.example.com/${index}.png`);
+  assert.equal(validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    price: 2500,
+    stock: 3,
+    imageUrls,
+  }).imageUrls.length, 8);
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      stock: 3,
+      imageUrls: [...imageUrls, "https://images.example.com/extra.png"],
+    }),
+    { code: "invalid_input" },
+  );
+});
+
+test("Firestore index errors return actionable setup guidance", async () => {
+  const response = errorResponse({
+    code: 9,
+    details: "The query requires an index.",
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    error: {
+      code: "firestore_index_required",
+      message: "A Firestore index is missing or still building. Deploy the indexes and retry.",
+    },
+  });
 });

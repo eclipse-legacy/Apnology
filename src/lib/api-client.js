@@ -7,10 +7,11 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function apiRequest(path, { user, method = "GET", body, signal } = {}) {
+export async function apiRequest(path, { user, idToken, method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (user) headers.Authorization = `Bearer ${await user.getIdToken()}`;
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  else if (user) headers.Authorization = `Bearer ${await user.getIdToken()}`;
 
   const response = await fetch(path, {
     method,
