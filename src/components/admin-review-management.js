@@ -64,7 +64,7 @@ export default function AdminReviewManagement({ user }) {
       </div>
       {error && <div className="form-error" role="alert">{error}</div>}
       {loading ? (
-        <p className="loading-message">Loading customer reviews…</p>
+        <p className="loading-message is-loading" role="status">Loading customer reviews…</p>
       ) : visibleReviews.length ? (
         <div className="admin-review-list">
           {visibleReviews.map((review) => (

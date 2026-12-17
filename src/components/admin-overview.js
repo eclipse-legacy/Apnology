@@ -57,7 +57,7 @@ export default function AdminOverview({ user, onNavigate }) {
   }, [refreshKey, user]);
 
   if (error) return <div className="form-error admin-alert" role="alert">{error}</div>;
-  if (!overview) return <p className="loading-message">Loading business overview…</p>;
+  if (!overview) return <p className="loading-message is-loading" role="status">Loading business overview…</p>;
 
   const maxRevenue = Math.max(...overview.trends.map((month) => month.revenue), 1);
   const { metrics, alerts } = overview;

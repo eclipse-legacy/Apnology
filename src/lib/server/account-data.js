@@ -24,6 +24,27 @@ export function anonymizeOrderData(order) {
   };
 }
 
+export function anonymizeReturnRequestData(request) {
+  const retainedRequestData = { ...request };
+  delete retainedRequestData.userId;
+  retainedRequestData.details = "Customer account deleted";
+  return retainedRequestData;
+}
+
+export function anonymizeInventoryMovementData(movement, deletedUserId) {
+  if (movement.actorUid !== deletedUserId) return movement;
+  const retainedMovementData = { ...movement };
+  delete retainedMovementData.actorUid;
+  return retainedMovementData;
+}
+
+export function anonymizeReviewData(review) {
+  const retainedReviewData = { ...review };
+  delete retainedReviewData.userId;
+  retainedReviewData.customerName = "Deleted customer";
+  return retainedReviewData;
+}
+
 export function hasRecentAuthentication(authTime, now = Math.floor(Date.now() / 1000)) {
   return Number.isSafeInteger(authTime) && authTime <= now + 60 && now - authTime <= 300;
 }

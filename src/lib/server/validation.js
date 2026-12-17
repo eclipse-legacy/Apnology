@@ -53,13 +53,22 @@ export function validateOrderInput(value, guest = false) {
     const variantId = row.variantId === undefined
       ? ""
       : text(row.variantId, "Product variant", 1, 128);
-    const quantity = integer(row.quantity, "Quantity", 1, 10);
+    const purchaseType = row.purchaseType === undefined ? "retail" : row.purchaseType;
+    if (!["retail", "wholesale"].includes(purchaseType)) {
+      throw new ApiError(400, "invalid_input", "Choose a valid purchase type.");
+    }
+    const quantity = integer(row.quantity, "Quantity", 1, MAX_STOCK);
     const itemKey = `${productId}:${variantId}`;
     if (seen.has(itemKey)) {
       throw new ApiError(400, "invalid_input", "Your cart contains duplicate products.");
     }
     seen.add(itemKey);
-    return { productId, ...(variantId ? { variantId } : {}), quantity };
+    return {
+      productId,
+      ...(variantId ? { variantId } : {}),
+      quantity,
+      purchaseType,
+    };
   });
 
   const customer = objectInput(input.customer);
@@ -88,6 +97,8 @@ export function validateProductInput(value, partial = false) {
     "price",
     "costPrice",
     "discountPercent",
+    "wholesalePrice",
+    "wholesaleMinQuantity",
     "stock",
     "sku",
     "barcode",
@@ -107,6 +118,8 @@ export function validateProductInput(value, partial = false) {
         if (field === "description") result.description = "";
         else if (field === "costPrice") result.costPrice = null;
         else if (field === "discountPercent") result.discountPercent = 0;
+        else if (field === "wholesalePrice") result.wholesalePrice = null;
+        else if (field === "wholesaleMinQuantity") result.wholesaleMinQuantity = 2;
         else if (["subcategory", "sku", "barcode"].includes(field)) result[field] = "";
         else if (field === "variants") result.variants = [];
         else if (field === "imageUrls") result.imageUrls = [];
@@ -132,7 +145,10 @@ export function validateProductInput(value, partial = false) {
           : text(input.subcategory, "Subcategory", 2, 60);
         break;
       case "description":
-        result.description = text(input.description, "Description", 0, 2000);
+        if (typeof input.description !== "string" || input.description.length > 2000) {
+          throw new ApiError(400, "invalid_input", "Description is invalid.");
+        }
+        result.description = input.description;
         break;
       case "price":
         result.price = integer(input.price, "Price", 1, MAX_PRICE);
@@ -144,6 +160,19 @@ export function validateProductInput(value, partial = false) {
         break;
       case "discountPercent":
         result.discountPercent = integer(input.discountPercent, "Discount", 0, 100);
+        break;
+      case "wholesalePrice":
+        result.wholesalePrice = input.wholesalePrice === null || input.wholesalePrice === ""
+          ? null
+          : integer(input.wholesalePrice, "Wholesale price", 1, MAX_PRICE);
+        break;
+      case "wholesaleMinQuantity":
+        result.wholesaleMinQuantity = integer(
+          input.wholesaleMinQuantity,
+          "Minimum wholesale quantity",
+          1,
+          MAX_STOCK,
+        );
         break;
       case "stock":
         result.stock = integer(input.stock, "Stock", 0, MAX_STOCK);
@@ -167,7 +196,7 @@ export function validateProductInput(value, partial = false) {
         const variantIds = new Set();
         result.variants = input.variants.map((variant) => {
           const row = objectInput(variant);
-          const allowedKeys = ["id", "name", "sku", "barcode", "price", "costPrice", "stock"];
+          const allowedKeys = ["id", "name", "sku", "barcode", "price", "costPrice", "wholesalePrice", "stock"];
           if (Object.keys(row).some((key) => !allowedKeys.includes(key))) {
             throw new ApiError(400, "invalid_input", "Product variant data contains unsupported fields.");
           }
@@ -195,6 +224,9 @@ export function validateProductInput(value, partial = false) {
             costPrice: row.costPrice === undefined || row.costPrice === null
               ? null
               : integer(row.costPrice, "Variant cost price", 0, MAX_PRICE),
+            wholesalePrice: row.wholesalePrice === undefined || row.wholesalePrice === null || row.wholesalePrice === ""
+              ? null
+              : integer(row.wholesalePrice, "Variant wholesale price", 1, MAX_PRICE),
             stock: integer(row.stock, "Variant stock", 0, MAX_STOCK),
           };
         });

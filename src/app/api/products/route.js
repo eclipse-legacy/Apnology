@@ -16,9 +16,24 @@ function serializeProduct(snapshot) {
     description: data.description || "",
     price: data.price,
     discountPercent: Number.isSafeInteger(data.discountPercent) ? data.discountPercent : 0,
+    wholesalePrice: Number.isSafeInteger(data.wholesalePrice) && data.wholesalePrice >= 1
+      ? data.wholesalePrice
+      : null,
+    wholesaleMinQuantity: Number.isSafeInteger(data.wholesaleMinQuantity) &&
+      data.wholesaleMinQuantity >= 1
+      ? data.wholesaleMinQuantity
+      : 2,
     stock: data.stock,
     variants: Array.isArray(data.variants)
-      ? data.variants.map(({ id, name, price, stock }) => ({ id, name, price, stock }))
+      ? data.variants.map(({ id, name, price, stock, wholesalePrice }) => ({
+        id,
+        name,
+        price,
+        stock,
+        wholesalePrice: Number.isSafeInteger(wholesalePrice) && wholesalePrice >= 1
+          ? wholesalePrice
+          : null,
+      }))
       : [],
     imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [],
     isActive: data.isActive === true,

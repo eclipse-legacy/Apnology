@@ -1,15 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { apiRequest } from "@/lib/api-client";
+import ProductDescription from "@/components/product-description";
 import SignOutButton from "@/components/sign-out-button";
+import ThemeToggle from "@/components/theme-toggle";
 import AdminOverview from "@/components/admin-overview";
 import AdminOrderManagement from "@/components/admin-order-management";
 import AdminProductInsights from "@/components/admin-product-insights";
 import AdminReviewManagement from "@/components/admin-review-management";
 import AdminAnalytics from "@/components/admin-analytics";
+import AdminInventory from "@/components/admin-inventory";
+import AdminCustomers from "@/components/admin-customers";
+import AdminReturns from "@/components/admin-returns";
 
 const emptyProduct = {
   name: "",
@@ -19,6 +24,8 @@ const emptyProduct = {
   price: "",
   costPrice: "",
   discountPercent: "0",
+  wholesalePrice: "",
+  wholesaleMinQuantity: "2",
   stock: "",
   sku: "",
   barcode: "",
@@ -40,9 +47,11 @@ export default function AdminPage() {
   const { user, role, loading: authLoading, configured } = useAuth();
   const [activeTab, setActiveTab] = useState("overview");
   const [products, setProducts] = useState([]);
+  const [selectedProductIds, setSelectedProductIds] = useState(new Set());
   const [productCursor, setProductCursor] = useState(null);
   const [hasMoreProducts, setHasMoreProducts] = useState(false);
   const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
+  const [bulkRemovingProducts, setBulkRemovingProducts] = useState(false);
   const [orders, setOrders] = useState([]);
   const [orderCursor, setOrderCursor] = useState(null);
   const [hasMoreOrders, setHasMoreOrders] = useState(false);
@@ -53,11 +62,13 @@ export default function AdminPage() {
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newSubcategoryName, setNewSubcategoryName] = useState("");
   const [productForm, setProductForm] = useState(emptyProduct);
+  const descriptionTextareaRef = useRef(null);
   const [editingProduct, setEditingProduct] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [descriptionEditorError, setDescriptionEditorError] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -122,6 +133,10 @@ export default function AdminPage() {
       price: String(product.price),
       costPrice: Number.isSafeInteger(product.costPrice) ? String(product.costPrice) : "",
       discountPercent: String(product.discountPercent || 0),
+      wholesalePrice: Number.isSafeInteger(product.wholesalePrice)
+        ? String(product.wholesalePrice)
+        : "",
+      wholesaleMinQuantity: String(product.wholesaleMinQuantity || 2),
       stock: String(product.stock),
       sku: product.sku || "",
       barcode: product.barcode || "",
@@ -129,6 +144,9 @@ export default function AdminPage() {
         ...variant,
         price: String(variant.price),
         costPrice: Number.isSafeInteger(variant.costPrice) ? String(variant.costPrice) : "",
+        wholesalePrice: Number.isSafeInteger(variant.wholesalePrice)
+          ? String(variant.wholesalePrice)
+          : "",
         stock: String(variant.stock),
       })),
       imageUrls: (product.imageUrls || []).join(", "),
@@ -141,6 +159,58 @@ export default function AdminPage() {
   function resetProductForm() {
     setEditingProduct("");
     setProductForm(emptyProduct);
+    setDescriptionEditorError("");
+  }
+
+  function formatDescriptionSelection(format) {
+    const descriptionTextarea = descriptionTextareaRef.current;
+    if (!descriptionTextarea) return;
+    const { selectionStart, selectionEnd } = descriptionTextarea;
+    if (selectionStart === selectionEnd ||
+      !productForm.description.slice(selectionStart, selectionEnd).trim()) {
+      setDescriptionEditorError("Select text in the description before applying formatting.");
+      return;
+    }
+
+    let updatedDescription;
+    let selectionAfter;
+    if (format === "bold" || format === "highlight") {
+      const marker = format === "bold" ? "**" : "==";
+      const selectedText = productForm.description.slice(selectionStart, selectionEnd);
+      updatedDescription = `${productForm.description.slice(0, selectionStart)}${marker}${selectedText}${marker}${productForm.description.slice(selectionEnd)}`;
+      selectionAfter = { start: selectionStart + marker.length, end: selectionEnd + marker.length };
+    } else {
+      const headingLevel = Number(format);
+      const lineStart = productForm.description.lastIndexOf("\n", selectionStart - 1) + 1;
+      const selectedEnd = productForm.description[selectionEnd - 1] === "\n"
+        ? selectionEnd - 1
+        : selectionEnd;
+      const nextLineBreak = productForm.description.indexOf("\n", selectedEnd);
+      const lineEnd = nextLineBreak === -1 ? productForm.description.length : nextLineBreak;
+      const selectedLines = productForm.description.slice(lineStart, lineEnd);
+      const headingMarker = `${"#".repeat(headingLevel)} `;
+      const formattedLines = selectedLines.split("\n").map((line) => {
+        const content = line.replace(/^#{3,6}[ \t]+/, "");
+        return content.trim() ? `${headingMarker}${content}` : "";
+      }).join("\n");
+      updatedDescription = `${productForm.description.slice(0, lineStart)}${formattedLines}${productForm.description.slice(lineEnd)}`;
+      selectionAfter = { start: lineStart + formattedLines.length, end: lineStart + formattedLines.length };
+    }
+
+    if (updatedDescription.length > 2000) {
+      setDescriptionEditorError("Description is too long to add formatting. Remove some text and try again.");
+      return;
+    }
+
+    setDescriptionEditorError("");
+    setProductForm((current) => ({
+      ...current,
+      description: updatedDescription,
+    }));
+    requestAnimationFrame(() => {
+      descriptionTextarea.focus();
+      descriptionTextarea.setSelectionRange(selectionAfter.start, selectionAfter.end);
+    });
   }
 
   async function saveProduct(event) {
@@ -156,6 +226,10 @@ export default function AdminPage() {
       price: Number(productForm.price),
       costPrice: productForm.costPrice === "" ? null : Number(productForm.costPrice),
       discountPercent: Number(productForm.discountPercent),
+      wholesalePrice: productForm.wholesalePrice === ""
+        ? null
+        : Number(productForm.wholesalePrice),
+      wholesaleMinQuantity: Number(productForm.wholesaleMinQuantity),
       stock: Number(productForm.stock),
       sku: productForm.sku,
       barcode: productForm.barcode,
@@ -163,6 +237,7 @@ export default function AdminPage() {
         ...variant,
         price: Number(variant.price),
         costPrice: variant.costPrice === "" ? null : Number(variant.costPrice),
+        wholesalePrice: variant.wholesalePrice === "" ? null : Number(variant.wholesalePrice),
         stock: Number(variant.stock),
       })),
       imageUrls: parseImageUrls(productForm.imageUrls),
@@ -219,6 +294,7 @@ export default function AdminPage() {
             sku: "",
             barcode: "",
             costPrice: "",
+            wholesalePrice: "",
             price: current.price || "1",
             stock: current.variants.length ? "0" : current.stock || "0",
           },
@@ -241,7 +317,7 @@ export default function AdminPage() {
     }
 
   async function loadMoreProducts() {
-      if (!productCursor || loadingMoreProducts) return;
+      if (!productCursor || loadingMoreProducts || bulkRemovingProducts) return;
       setLoadingMoreProducts(true);
       setError("");
       try {
@@ -249,7 +325,10 @@ export default function AdminPage() {
           `/api/admin/products?cursor=${encodeURIComponent(productCursor)}`,
           { user },
         );
-        setProducts((current) => [...current, ...result.products]);
+        setProducts((current) => {
+          const existingIds = new Set(current.map((product) => product.id));
+          return [...current, ...result.products.filter((product) => !existingIds.has(product.id))];
+        });
         setProductCursor(result.nextCursor);
         setHasMoreProducts(Boolean(result.nextCursor));
       } catch (requestError) {
@@ -331,6 +410,78 @@ export default function AdminPage() {
         setError(requestError.message);
       }
     }
+
+  function toggleAllProducts() {
+    setSelectedProductIds((current) => {
+      const next = new Set(current);
+      if (products.length && products.every((product) => next.has(product.id))) {
+        products.forEach((product) => next.delete(product.id));
+      } else {
+        products.forEach((product) => next.add(product.id));
+      }
+      return next;
+    });
+  }
+
+  async function removeSelectedProducts() {
+    const selected = products.filter((product) => selectedProductIds.has(product.id));
+    if (!selected.length || bulkRemovingProducts) return;
+    if (!window.confirm(
+      `PERMANENTLY remove ${selected.length} selected product${selected.length === 1 ? "" : "s"}? Completed order, review, and inventory history will remain. Products with pending or confirmed orders cannot be removed.`,
+    )) return;
+
+    setBulkRemovingProducts(true);
+    setError("");
+    setMessage("");
+    try {
+      const results = [];
+      for (let offset = 0; offset < selected.length; offset += 3) {
+        const batchResults = await Promise.all(selected.slice(offset, offset + 3).map(async (product) => {
+          try {
+            await apiRequest(`/api/admin/products/${encodeURIComponent(product.id)}?permanent=true`, {
+              user,
+              method: "DELETE",
+            });
+            return { product, error: null };
+          } catch (requestError) {
+            return { product, error: requestError.message };
+          }
+        }));
+        results.push(...batchResults);
+      }
+      const removed = results.filter((result) => !result.error);
+      const failed = results.filter((result) => result.error);
+      const removedIds = new Set(removed.map((result) => result.product.id));
+      const failedIds = new Set(failed.map((result) => result.product.id));
+      setSelectedProductIds(failedIds);
+
+      if (editingProduct && removedIds.has(editingProduct)) resetProductForm();
+      if (removed.length) {
+        setMessage(`Permanently removed ${removed.length} product${removed.length === 1 ? "" : "s"}.`);
+        try {
+          const refreshed = await apiRequest("/api/admin/products", { user });
+          const refreshedProducts = [...refreshed.products];
+          const refreshedIds = new Set(refreshedProducts.map((product) => product.id));
+          selected.filter((product) => failedIds.has(product.id) && !refreshedIds.has(product.id))
+            .forEach((product) => refreshedProducts.push(product));
+          setProducts(refreshedProducts);
+          setProductCursor(refreshed.nextCursor);
+          setHasMoreProducts(Boolean(refreshed.nextCursor));
+        } catch (requestError) {
+          setProducts((current) => current.filter((product) => !removedIds.has(product.id)));
+          setProductCursor(null);
+          setHasMoreProducts(false);
+          setError(`Products were removed, but the list could not be refreshed: ${requestError.message}`);
+        }
+      }
+
+      if (failed.length) {
+        setError(`Could not remove ${failed.length} product${failed.length === 1 ? "" : "s"}: ${failed.map(({ product, error: failure }) => `${product.name} — ${failure}`).join("; ")}`);
+      }
+    } finally {
+      setBulkRemovingProducts(false);
+    }
+  }
 
   async function uploadImage(event) {
     const files = Array.from(event.target.files || []);
@@ -425,6 +576,7 @@ export default function AdminPage() {
           <span>{user?.email}</span>
           <Link href="/account/profile">Profile</Link>
           <Link href="/">View store ↗</Link>
+          <ThemeToggle />
           {user && <SignOutButton className="admin-sign-out" />}
         </div>
       </header>
@@ -437,6 +589,9 @@ export default function AdminPage() {
             {[
               ["overview", "Overview"],
               ["analytics", "Sales & analytics"],
+              ["inventory", "Inventory"],
+              ["customers", "Customers"],
+              ["returns", "Returns & refunds"],
               ["products", "Products"],
               ["orders", "Orders"],
               ...(role === "super_admin" ? [["settings", "Delivery settings"]] : []),
@@ -463,7 +618,7 @@ export default function AdminPage() {
           {!configured ? (
             <div className="configuration-alert">Configure Firebase to use protected store management. See the Firebase setup in README.</div>
           ) : authLoading ? (
-            <p className="loading-message">Checking your account…</p>
+            <p className="loading-message is-loading" role="status">Checking your account…</p>
           ) : !user ? (
             <div className="empty-orders"><p>Sign in with an authorized staff account to manage the store.</p><Link className="primary-button" href="/login">Sign in <span>→</span></Link></div>
           ) : !user.emailVerified ? (
@@ -474,13 +629,22 @@ export default function AdminPage() {
             <>
               {error && <div className="form-error admin-alert" role="alert">{error}</div>}
               {message && <div className="form-success admin-alert" role="status">{message}</div>}
-              {loading || loadedUserId !== user.uid ? <p className="loading-message">Loading store data…</p> : (
+              {loading || loadedUserId !== user.uid ? <p className="loading-message is-loading" role="status">Loading store data…</p> : (
                 <>
                   {activeTab === "overview" && (
                     <AdminOverview onNavigate={setActiveTab} user={user} />
                   )}
                   {activeTab === "analytics" && (
                     <AdminAnalytics user={user} />
+                  )}
+                  {activeTab === "inventory" && (
+                    <AdminInventory user={user} />
+                  )}
+                  {activeTab === "customers" && (
+                    <AdminCustomers user={user} />
+                  )}
+                  {activeTab === "returns" && (
+                    <AdminReturns user={user} />
                   )}
                   {activeTab === "products" && (
                     <>
@@ -549,7 +713,56 @@ export default function AdminPage() {
                             <label>Cost price (BDT){productForm.variants.length > 0 && <small>Enter cost on each variant instead</small>}<input disabled={productForm.variants.length > 0} inputMode="numeric" min="0" onChange={(event) => setProductForm({ ...productForm, costPrice: event.target.value })} placeholder="Optional" type="number" value={productForm.costPrice} /></label>
                             <label>Discount (%)<input max="100" min="0" onChange={(event) => setProductForm({ ...productForm, discountPercent: event.target.value })} required type="number" value={productForm.discountPercent} /></label>
                             <label>Stock quantity{productForm.variants.length > 0 && <small>Total variant stock</small>}<input disabled={productForm.variants.length > 0} inputMode="numeric" min="0" onChange={(event) => setProductForm({ ...productForm, stock: event.target.value })} required type="number" value={productForm.stock} /></label>
-                            <label className="admin-field-wide">Description<textarea maxLength="2000" onChange={(event) => setProductForm({ ...productForm, description: event.target.value })} rows="2" value={productForm.description} /></label>
+                            <label>Default wholesale price (BDT)
+                              <input
+                                inputMode="numeric"
+                                min="1"
+                                onChange={(event) => setProductForm({ ...productForm, wholesalePrice: event.target.value })}
+                                placeholder="Optional"
+                                type="number"
+                                value={productForm.wholesalePrice}
+                              />
+                              {productForm.variants.length > 0 && <small>Used when a variant has no separate wholesale price.</small>}
+                            </label>
+                            <label>Minimum wholesale quantity
+                              <input
+                                max="1000000"
+                                min="1"
+                                onChange={(event) => setProductForm({ ...productForm, wholesaleMinQuantity: event.target.value })}
+                                required
+                                type="number"
+                                value={productForm.wholesaleMinQuantity}
+                              />
+                            </label>
+                            <div className="admin-field-wide description-editor">
+                              <label htmlFor="product-description-input">Description</label>
+                              <div className="description-editor-toolbar">
+                                <button className="secondary-button" onClick={() => formatDescriptionSelection("bold")} onMouseDown={(event) => event.preventDefault()} type="button">Bold</button>
+                                <button className="secondary-button" onClick={() => formatDescriptionSelection("highlight")} onMouseDown={(event) => event.preventDefault()} type="button">Highlight</button>
+                                {[3, 4, 5, 6].map((level) => (
+                                  <button className="secondary-button" key={level} onClick={() => formatDescriptionSelection(String(level))} onMouseDown={(event) => event.preventDefault()} type="button">
+                                    H{level}
+                                  </button>
+                                ))}
+                                <small>Select text to apply formatting; heading styles apply to selected lines.</small>
+                              </div>
+                              {descriptionEditorError && <p className="form-error" role="alert">{descriptionEditorError}</p>}
+                              <textarea
+                                id="product-description-input"
+                                maxLength="2000"
+                                onChange={(event) => {
+                                  setProductForm({ ...productForm, description: event.target.value });
+                                  setDescriptionEditorError("");
+                                }}
+                                ref={descriptionTextareaRef}
+                                rows="5"
+                                value={productForm.description}
+                              />
+                              <ProductDescription
+                                className="product-description-preview"
+                                description={productForm.description}
+                              />
+                            </div>
                             <div className="variant-editor admin-field-wide">
                               <div className="variant-editor-heading"><div><strong>Product variants</strong><small>Purchasable options, each with its own price, stock, SKU, and barcode.</small></div><button className="secondary-button" onClick={addVariant} type="button">Add variant</button></div>
                               {productForm.variants.map((variant, index) => (
@@ -559,6 +772,7 @@ export default function AdminPage() {
                                   <label>Variant barcode<input maxLength="64" onChange={(event) => updateVariant(index, "barcode", event.target.value)} value={variant.barcode} /></label>
                                   <label>Price (BDT)<input min="1" onChange={(event) => updateVariant(index, "price", event.target.value)} required type="number" value={variant.price} /></label>
                                   <label>Cost (BDT)<input min="0" onChange={(event) => updateVariant(index, "costPrice", event.target.value)} placeholder="Optional" type="number" value={variant.costPrice ?? ""} /></label>
+                                  <label>Wholesale price (BDT)<input min="1" onChange={(event) => updateVariant(index, "wholesalePrice", event.target.value)} placeholder="Use default" type="number" value={variant.wholesalePrice ?? ""} /></label>
                                   <label>Stock<input min="0" onChange={(event) => updateVariant(index, "stock", event.target.value)} required type="number" value={variant.stock} /></label>
                                   <button aria-label={`Remove variant ${variant.name || index + 1}`} className="text-button variant-remove" onClick={() => removeVariant(index)} type="button">Remove</button>
                                 </div>
@@ -596,8 +810,41 @@ export default function AdminPage() {
                           </div>
                         </form>
                         <div className="admin-product-list">
+                          <div className="admin-bulk-toolbar product-bulk-toolbar">
+                            <label className="bulk-select-all">
+                              <input
+                                checked={products.length > 0 && products.every((product) => selectedProductIds.has(product.id))}
+                                disabled={!products.length || bulkRemovingProducts}
+                                onChange={toggleAllProducts}
+                                type="checkbox"
+                              />
+                              Select all loaded products
+                            </label>
+                            <span className="bulk-selection-count">{selectedProductIds.size} selected</span>
+                            <button
+                              className="danger-button"
+                              disabled={!selectedProductIds.size || bulkRemovingProducts}
+                              onClick={removeSelectedProducts}
+                              type="button"
+                            >
+                              {bulkRemovingProducts ? "Removing…" : "Remove selected"}
+                            </button>
+                          </div>
                           {products.map((product) => (
                             <article className="admin-product-row" key={product.id}>
+                              <input
+                                aria-label={`Select ${product.name}`}
+                                checked={selectedProductIds.has(product.id)}
+                                className="bulk-row-checkbox"
+                                disabled={bulkRemovingProducts}
+                                onChange={() => setSelectedProductIds((current) => {
+                                  const next = new Set(current);
+                                  if (next.has(product.id)) next.delete(product.id);
+                                  else next.add(product.id);
+                                  return next;
+                                })}
+                                type="checkbox"
+                              />
                               <div className="admin-product-summary">
                                 <span className={product.isActive ? "availability-dot" : "availability-dot inactive"} />
                                 <div>
@@ -607,8 +854,8 @@ export default function AdminPage() {
                                 </div>
                               </div>
                               <div className="admin-product-actions">
-                                <button className="secondary-button" onClick={() => editProduct(product)} type="button">Edit</button>
-                                <button className="secondary-button" disabled={!product.isActive} onClick={() => archiveProduct(product)} type="button">Archive</button>
+                                <button className="secondary-button" disabled={bulkRemovingProducts} onClick={() => editProduct(product)} type="button">Edit</button>
+                                <button className="secondary-button" disabled={!product.isActive || bulkRemovingProducts} onClick={() => archiveProduct(product)} type="button">Archive</button>
                               </div>
                             </article>
                           ))}

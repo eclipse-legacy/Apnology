@@ -3,9 +3,10 @@ import { ApiError, errorResponse, readJson } from "@/lib/server/api-error";
 import { requireUser } from "@/lib/server/auth";
 import { serializeOrder } from "@/lib/server/orders";
 import { validateOrderInput } from "@/lib/server/validation";
-import { getDiscountedPrice } from "@/lib/pricing";
+import { getOrderUnitPrice } from "@/lib/pricing";
 import { resolveShippingSettings } from "@/lib/server/store-settings";
 import { serializeCustomerOrderItems } from "@/lib/server/order-serialization.js";
+import { getReturnEligibility } from "@/lib/server/returns";
 
 export const runtime = "nodejs";
 
@@ -13,13 +14,44 @@ export async function GET(request) {
   try {
     const user = await requireUser(request);
     const db = getAdminDb();
-    const snapshot = await db
-      .collection("orders")
-      .where("userId", "==", user.uid)
-      .orderBy("createdAt", "desc")
-      .limit(50)
-      .get();
-    return Response.json({ orders: snapshot.docs.map(serializeOrder) });
+    const [snapshot, returnSnapshot, refundSnapshot] = await Promise.all([
+      db.collection("orders")
+        .where("userId", "==", user.uid)
+        .orderBy("createdAt", "desc")
+        .limit(50)
+        .get(),
+      db.collection("return_requests").where("userId", "==", user.uid).get(),
+      db.collection("refunds").where("userId", "==", user.uid).get(),
+    ]);
+    const returnsByOrderId = new Map(returnSnapshot.docs.map((document) => [
+      document.get("orderId"),
+      document.data(),
+    ]));
+    const refundsByOrderId = new Map(refundSnapshot.docs.map((document) => [
+      document.get("orderId"),
+      document.data(),
+    ]));
+    return Response.json({
+      orders: snapshot.docs.map((orderSnapshot) => {
+        const order = orderSnapshot.data();
+        const eligibility = getReturnEligibility(order);
+        const returnRequest = returnsByOrderId.get(orderSnapshot.id);
+        const refund = refundsByOrderId.get(orderSnapshot.id);
+        return {
+          ...serializeOrder(orderSnapshot),
+          returnEligible: eligibility.eligible,
+          returnWindowEndsAt: eligibility.endsAt,
+          returnRequest: returnRequest ? {
+            status: returnRequest.status,
+            rejectionReason: returnRequest.rejectionReason || "",
+          } : null,
+          refund: refund ? {
+            amount: refund.amount,
+            status: refund.status,
+          } : null,
+        };
+      }),
+    });
   } catch (error) {
     return errorResponse(error);
   }
@@ -82,7 +114,36 @@ export async function POST(request) {
         if (!Number.isSafeInteger(price) || price < 1 || discountPercent < 0 || discountPercent > 100) {
           throw new ApiError(409, "invalid_product_price", "A product price is not valid.");
         }
-        const discountedPrice = getDiscountedPrice(price, discountPercent);
+        const wholesalePrice = variant?.wholesalePrice ?? product.wholesalePrice;
+        const wholesaleMinQuantity = Number.isSafeInteger(product.wholesaleMinQuantity) &&
+          product.wholesaleMinQuantity >= 1
+          ? product.wholesaleMinQuantity
+          : 2;
+        if (item.purchaseType === "wholesale" &&
+          (!Number.isSafeInteger(wholesalePrice) || wholesalePrice < 1)) {
+          throw new ApiError(
+            409,
+            "wholesale_unavailable",
+            `Wholesale pricing is not configured for ${snapshot.get("name")}.`,
+          );
+        }
+        if (item.purchaseType === "wholesale" && item.quantity < wholesaleMinQuantity) {
+          throw new ApiError(
+            409,
+            "wholesale_minimum_quantity",
+            `Wholesale orders for ${snapshot.get("name")} require at least ${wholesaleMinQuantity} units.`,
+          );
+        }
+        const unitPrice = getOrderUnitPrice(
+          price,
+          item.purchaseType === "wholesale" ? 0 : discountPercent,
+          item.purchaseType,
+          wholesalePrice,
+        );
+        const lineTotal = unitPrice * item.quantity;
+        if (!Number.isSafeInteger(lineTotal)) {
+          throw new ApiError(409, "order_total_too_large", "This quantity is too large to price safely.");
+        }
         return {
           productId: snapshot.id,
           name: product.name,
@@ -97,9 +158,10 @@ export async function POST(request) {
             sku: product.sku || "",
             barcode: product.barcode || "",
           }),
-          price: discountedPrice,
-          originalPrice: price,
-          discountPercent,
+          price: unitPrice,
+          originalPrice: item.purchaseType === "wholesale" ? unitPrice : price,
+          discountPercent: item.purchaseType === "wholesale" ? 0 : discountPercent,
+          purchaseType: item.purchaseType,
           quantity: item.quantity,
           costPrice: Number.isSafeInteger(variant?.costPrice)
             ? variant.costPrice
@@ -107,8 +169,10 @@ export async function POST(request) {
               ? null
               : Number.isSafeInteger(product.costPrice) ? product.costPrice : null,
           imageUrl: Array.isArray(product.imageUrls) ? product.imageUrls[0] || null : null,
-          lineTotal: discountedPrice * item.quantity,
-          lineDiscount: (price - discountedPrice) * item.quantity,
+          lineTotal,
+          lineDiscount: item.purchaseType === "wholesale"
+            ? 0
+            : (price - unitPrice) * item.quantity,
           stock,
           ref: snapshot.ref,
           variantId: variant?.id || null,
@@ -116,6 +180,9 @@ export async function POST(request) {
       });
 
       const subtotal = currentItems.reduce((sum, item) => sum + item.lineTotal, 0);
+      if (!Number.isSafeInteger(subtotal)) {
+        throw new ApiError(409, "order_total_too_large", "This order total is too large to price safely.");
+      }
       const { insideDhakaFee, outsideDhakaFee } = resolveShippingSettings(settings);
       const deliveryFee = input.customer.deliveryArea === "inside_dhaka"
         ? insideDhakaFee
@@ -124,6 +191,9 @@ export async function POST(request) {
         (sum, item) => sum + item.originalPrice * item.quantity,
         0,
       );
+      if (!Number.isSafeInteger(grossSubtotal)) {
+        throw new ApiError(409, "order_total_too_large", "This order total is too large to price safely.");
+      }
       const discountTotal = grossSubtotal - subtotal;
       const now = Timestamp.now();
       const order = {
@@ -149,6 +219,9 @@ export async function POST(request) {
           at: now,
         }],
       };
+      if (!Number.isSafeInteger(order.total)) {
+        throw new ApiError(409, "order_total_too_large", "This order total is too large to price safely.");
+      }
 
       const inventoryUpdates = new Map();
       for (const item of currentItems) {
@@ -175,6 +248,20 @@ export async function POST(request) {
           stock: update.stock,
           ...(update.variants ? { variants: update.variants } : {}),
           updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      for (const item of currentItems) {
+        transaction.set(db.collection("inventory_movements").doc(), {
+          productId: item.productId,
+          productName: item.name,
+          variantId: item.variantId,
+          variantName: item.variantName || "",
+          delta: -item.quantity,
+          movementType: "order",
+          reason: `Order ${orderRef.id}`,
+          referenceId: orderRef.id,
+          actorUid: user?.uid || null,
+          createdAt: now,
         });
       }
       transaction.create(orderRef, order);

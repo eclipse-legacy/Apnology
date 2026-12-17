@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { anonymizeOrderData, hasRecentAuthentication } from "./account-data.js";
+import {
+  anonymizeInventoryMovementData,
+  anonymizeOrderData,
+  anonymizeReturnRequestData,
+  anonymizeReviewData,
+  hasRecentAuthentication,
+} from "./account-data.js";
 
 test("account deletion anonymizes order identity while retaining business records", () => {
   const anonymized = anonymizeOrderData({
@@ -18,6 +24,27 @@ test("account deletion anonymizes order identity while retaining business record
       { status: "pending", actorUid: "user-123" },
       { status: "confirmed", actorUid: "staff-456" },
     ],
+  });
+
+  test("account deletion removes customer identity from returns and stock activity", () => {
+    assert.deepEqual(anonymizeReturnRequestData({
+      orderId: "order-1",
+      userId: "user-123",
+      reason: "damaged",
+      details: "My private phone number is 0123456789",
+    }), {
+      orderId: "order-1",
+      reason: "damaged",
+      details: "Customer account deleted",
+    });
+    assert.deepEqual(anonymizeInventoryMovementData({
+      productId: "lamp",
+      actorUid: "user-123",
+      delta: -1,
+    }, "user-123"), {
+      productId: "lamp",
+      delta: -1,
+    });
   });
 
   test("account deletion requires recent authentication", () => {
@@ -39,4 +66,14 @@ test("account deletion anonymizes order identity while retaining business record
     { status: "pending" },
     { status: "confirmed", actorUid: "staff-456" },
   ]);
+  assert.deepEqual(anonymizeReviewData({
+    productId: "lamp-1",
+    userId: "user-123",
+    customerName: "Customer Name",
+    body: "A useful product.",
+  }), {
+    productId: "lamp-1",
+    customerName: "Deleted customer",
+    body: "A useful product.",
+  });
 });

@@ -190,7 +190,7 @@ export default function AdminAnalytics({ user }) {
     window.print();
   }
 
-  if (loading && !report) return <p className="loading-message">Loading sales analytics…</p>;
+  if (loading && !report) return <p className="loading-message is-loading" role="status">Loading sales analytics…</p>;
   if (error && !report) return <div className="form-error admin-alert" role="alert">{error}</div>;
   if (!report) return null;
 

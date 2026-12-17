@@ -77,6 +77,21 @@ export async function cancelOrderInTransaction({
       updatedAt: now,
     });
   }
+  for (const item of items) {
+    const product = inventory.get(item.productId);
+    transaction.set(db.collection("inventory_movements").doc(), {
+      productId: item.productId,
+      productName: product.snapshot.get("name") || item.name || "Unnamed product",
+      variantId: item.variantId || null,
+      variantName: item.variantName || "",
+      delta: item.quantity,
+      movementType: "order_cancelled",
+      reason: `Cancelled order ${orderRef.id}`,
+      referenceId: orderRef.id,
+      actorUid,
+      createdAt: now,
+    });
+  }
 
   transaction.update(orderRef, {
     status: "cancelled",

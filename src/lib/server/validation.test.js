@@ -20,7 +20,11 @@ test("checkout validation keeps only product IDs and quantities", () => {
     items: [{ ...validOrder.items[0], price: 1, total: 2 }],
   });
 
-  assert.deepEqual(result.items, [{ productId: "catalog_item_1", quantity: 2 }]);
+  assert.deepEqual(result.items, [{
+    productId: "catalog_item_1",
+    quantity: 2,
+    purchaseType: "retail",
+  }]);
   assert.equal("price" in result.items[0], false);
   assert.equal(result.customer.phone, "+8801712345678");
 });
@@ -51,9 +55,31 @@ test("checkout validation accepts separate variants of the same product", () => 
     ],
   });
   assert.deepEqual(result.items, [
-    { productId: "catalog_item_1", variantId: "blue", quantity: 1 },
-    { productId: "catalog_item_1", variantId: "green", quantity: 2 },
+    { productId: "catalog_item_1", variantId: "blue", quantity: 1, purchaseType: "retail" },
+    { productId: "catalog_item_1", variantId: "green", quantity: 2, purchaseType: "retail" },
   ]);
+  assert.deepEqual(validateOrderInput({
+    ...validOrder,
+    items: [{ productId: "catalog_item_1", quantity: 50, purchaseType: "wholesale" }],
+  }).items[0], {
+    productId: "catalog_item_1",
+    quantity: 50,
+    purchaseType: "wholesale",
+  });
+  assert.throws(
+    () => validateOrderInput({
+      ...validOrder,
+      items: [
+        { productId: "catalog_item_1", quantity: 2, purchaseType: "retail" },
+        { productId: "catalog_item_1", quantity: 10, purchaseType: "wholesale" },
+      ],
+    }),
+    { code: "invalid_input" },
+  );
+  assert.equal(validateOrderInput({
+    ...validOrder,
+    items: [{ productId: "catalog_item_1", quantity: 50 }],
+  }).items[0].quantity, 50);
   assert.throws(
     () => validateOrderInput({
       ...validOrder,
@@ -143,6 +169,62 @@ test("product validation accepts discounts from zero through one hundred percent
   );
 });
 
+test("product validation preserves description spacing and line breaks", () => {
+  const description = "  First line\n  indented line  ";
+  const product = validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    description,
+    price: 2500,
+    stock: 3,
+  });
+  assert.equal(product.description, description);
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      description: "x".repeat(2001),
+      price: 2500,
+      stock: 3,
+    }),
+    { code: "invalid_input" },
+  );
+});
+
+test("product validation accepts optional wholesale pricing and a minimum quantity", () => {
+  const product = validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    price: 2500,
+    stock: 100,
+    wholesalePrice: 1200,
+    wholesaleMinQuantity: 12,
+  });
+  assert.equal(product.wholesalePrice, 1200);
+  assert.equal(product.wholesaleMinQuantity, 12);
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      stock: 100,
+      wholesalePrice: 0,
+    }),
+    { code: "invalid_input" },
+  );
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      stock: 100,
+      wholesalePrice: 1200,
+      wholesaleMinQuantity: 1_000_001,
+    }),
+    { code: "invalid_input" },
+  );
+});
+
 test("product validation supports up to eight HTTPS images", () => {
   const imageUrls = Array.from({ length: 8 }, (_, index) => `https://images.example.com/${index}.png`);
   assert.equal(validateProductInput({
@@ -177,6 +259,7 @@ test("product validation accepts optional costs on products and purchasable vari
   });
   assert.equal(product.costPrice, 1200);
   assert.equal(product.variants[0].costPrice, 1300);
+  assert.equal(product.variants[0].wholesalePrice, null);
 
   const withoutCost = validateProductInput({
     name: "Useful Lamp",

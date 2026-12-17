@@ -1,7 +1,8 @@
-import { getAdminAuth, getAdminDb, FieldValue } from "@/lib/firebase/admin";
+import { getAdminDb, FieldValue } from "@/lib/firebase/admin";
 import { ApiError, errorResponse, readJson } from "@/lib/server/api-error";
 import { requireUser } from "@/lib/server/auth";
-import { anonymizeOrderData, hasRecentAuthentication } from "@/lib/server/account-data";
+import { hasRecentAuthentication } from "@/lib/server/account-data";
+import { deleteCustomerAccount } from "@/lib/server/customer-deletion";
 
 export const runtime = "nodejs";
 
@@ -85,29 +86,7 @@ export async function DELETE(request) {
       );
     }
 
-    const db = getAdminDb();
-    while (true) {
-      const snapshot = await db.collection("orders")
-        .where("userId", "==", user.uid)
-        .limit(200)
-        .get();
-      if (snapshot.empty) break;
-
-      const batch = db.batch();
-      snapshot.docs.forEach((orderSnapshot) => {
-        const order = orderSnapshot.data();
-        const replacement = {
-          ...anonymizeOrderData(order),
-          accountDeletedAt: FieldValue.serverTimestamp(),
-        };
-        batch.create(db.collection("orders").doc(), replacement);
-        batch.delete(orderSnapshot.ref);
-      });
-      await batch.commit();
-    }
-
-    await db.collection("users").doc(user.uid).delete();
-    await getAdminAuth().deleteUser(user.uid);
+    await deleteCustomerAccount(user.uid);
     return Response.json({ deleted: true });
   } catch (error) {
     return errorResponse(error);

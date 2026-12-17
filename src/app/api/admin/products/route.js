@@ -4,6 +4,7 @@ import { requireStaff } from "@/lib/server/auth";
 import { validateProductInput } from "@/lib/server/validation";
 import { validateProductTaxonomy } from "@/lib/server/catalog-categories";
 import { syncProductCodes } from "@/lib/server/product-codes";
+import { getProductStockChanges } from "@/lib/server/inventory";
 
 export const runtime = "nodejs";
 const PAGE_SIZE = 50;
@@ -19,6 +20,10 @@ function serializeProduct(snapshot) {
     price: data.price,
     costPrice: Number.isSafeInteger(data.costPrice) ? data.costPrice : null,
     discountPercent: Number.isSafeInteger(data.discountPercent) ? data.discountPercent : 0,
+    wholesalePrice: Number.isSafeInteger(data.wholesalePrice) ? data.wholesalePrice : null,
+    wholesaleMinQuantity: Number.isSafeInteger(data.wholesaleMinQuantity)
+      ? data.wholesaleMinQuantity
+      : 2,
     stock: data.stock,
     sku: data.sku || "",
     barcode: data.barcode || "",
@@ -75,6 +80,30 @@ export async function POST(request) {
         createdAt: now,
         updatedAt: now,
       });
+      const initialStock = Array.isArray(product.variants) && product.variants.length
+        ? product.variants.map((variant) => ({
+          variantId: variant.id,
+          variantName: variant.name,
+          quantity: variant.stock,
+        }))
+        : [{
+          variantId: null,
+          variantName: "",
+          quantity: product.stock,
+        }];
+      for (const item of initialStock.filter(({ quantity }) => quantity > 0)) {
+        transaction.set(db.collection("inventory_movements").doc(), {
+          productId: productRef.id,
+          productName: product.name,
+          variantId: item.variantId,
+          variantName: item.variantName,
+          delta: item.quantity,
+          movementType: "initial_stock",
+          reason: "Opening stock",
+          actorUid: user.uid,
+          createdAt: now,
+        });
+      }
       transaction.set(db.collection("audit_logs").doc(), {
         actorUid: user.uid,
         action: "product.created",

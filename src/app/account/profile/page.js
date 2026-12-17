@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { apiRequest } from "@/lib/api-client";
 import SignOutButton from "@/components/sign-out-button";
+import ThemeToggle from "@/components/theme-toggle";
 
 function emptyAddress() {
   return { label: "Home", address: "", isDefault: false };
@@ -142,6 +143,7 @@ export default function CustomerProfilePage() {
       <header className="account-header">
         <Link className="wordmark" href="/">apnology<span>.</span></Link>
         <nav className="account-navigation" aria-label="Account navigation">
+          <ThemeToggle />
           <Link href={role === "admin" || role === "super_admin" ? "/admin" : "/account/orders"}>
             {role === "admin" || role === "super_admin" ? "Admin" : "Orders"}
           </Link>
@@ -156,13 +158,13 @@ export default function CustomerProfilePage() {
         {!configured ? (
           <div className="configuration-alert">Set up Firebase to sign in and manage your delivery addresses.</div>
         ) : authLoading ? (
-          <p className="loading-message">Checking your account…</p>
+          <p className="loading-message is-loading" role="status">Checking your account…</p>
         ) : !user ? (
           <div className="empty-orders"><p>Sign in to manage your details and delivery addresses.</p><Link className="primary-button" href="/login">Sign in <span>→</span></Link></div>
         ) : !user.emailVerified ? (
           <div className="configuration-alert">Verify your email before managing account details. <Link href="/login">Open verification options →</Link></div>
         ) : isLoading ? (
-          <p className="loading-message">Loading your profile…</p>
+          <p className="loading-message is-loading" role="status">Loading your profile…</p>
         ) : (
           <>
             <form className="profile-form" onSubmit={saveProfile}>

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import SignOutButton from "@/components/sign-out-button";
+import ThemeToggle from "@/components/theme-toggle";
 
 function authErrorMessage(error) {
   switch (error?.code) {
@@ -20,10 +21,45 @@ function authErrorMessage(error) {
       return "Choose a password with at least 8 characters.";
     case "auth/too-many-requests":
       return "There have been too many attempts. Try again later.";
+    case "auth/popup-closed-by-user":
+      return "Google sign-in was cancelled.";
+    case "auth/popup-blocked":
+      return "Your browser blocked the Google sign-in window. Allow popups and try again.";
+    case "auth/account-exists-with-different-credential":
+      return "An account already uses this email. Sign in with its existing method.";
+    case "auth/unauthorized-domain":
+      return "This website domain is not authorized for Google sign-in in Firebase.";
     case "auth/operation-not-allowed":
-      return "Enable Email/Password sign-in in Firebase Authentication.";
+      return "This sign-in method is disabled in Firebase Authentication.";
     default:
       return "We could not complete authentication. Check your Firebase setup and try again.";
+  }
+}
+
+async function signInGoogle() {
+  setError("");
+  setMessage("");
+  setBusy(true);
+  setGoogleBusy(true);
+  try {
+    const credential = await signInWithGoogle();
+    if (!credential.user.emailVerified) {
+      await sendVerificationEmail(credential.user);
+      await signOutUser();
+      setMessage(`Verify your email before signing in. A verification link was sent to ${credential.user.email || "your email address"}.`);
+      return;
+    }
+    const token = await credential.user.getIdTokenResult();
+    router.push(
+      token.claims.role === "admin" || token.claims.role === "super_admin"
+        ? "/admin"
+        : "/account/orders",
+    );
+  } catch (authError) {
+    setError(authErrorMessage(authError));
+  } finally {
+    setBusy(false);
+    setGoogleBusy(false);
   }
 }
 
@@ -35,6 +71,7 @@ export default function LoginPage() {
     user,
     role,
     signIn,
+    signInWithGoogle,
     register,
     resetPassword,
     sendVerificationEmail,
@@ -48,6 +85,7 @@ export default function LoginPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
@@ -137,7 +175,10 @@ export default function LoginPage() {
     <main className="account-page">
       <header className="account-header">
         <Link className="wordmark" href="/">apnology<span>.</span></Link>
-        <Link href="/" className="back-link">← Back to shop</Link>
+        <div className="account-header-actions">
+          <ThemeToggle />
+          <Link href="/" className="back-link">← Back to shop</Link>
+        </div>
       </header>
       <section className="account-card">
         <p className="eyebrow">{user ? "YOUR ACCOUNT" : "WELCOME TO APNOLOGY"}</p>
@@ -176,36 +217,50 @@ export default function LoginPage() {
                 Firebase Authentication is not configured. Add the public Firebase settings from `.env.example` to `.env.local`, then restart the app.
               </div>
             ) : (
-              <form className="checkout-form" onSubmit={submit}>
-                {mode === "register" && (
+              <>
+                <form className="checkout-form" onSubmit={submit}>
+                  {mode === "register" && (
+                    <label>
+                      Full name
+                      <input autoComplete="name" minLength="2" onChange={(event) => setName(event.target.value)} required value={name} />
+                    </label>
+                  )}
                   <label>
-                    Full name
-                    <input autoComplete="name" minLength="2" onChange={(event) => setName(event.target.value)} required value={name} />
+                    Email address
+                    <input autoComplete="email" onChange={(event) => setEmail(event.target.value)} required type="email" value={email} />
                   </label>
-                )}
-                <label>
-                  Email address
-                  <input autoComplete="email" onChange={(event) => setEmail(event.target.value)} required type="email" value={email} />
-                </label>
-                <label>
-                  Password
-                  <input autoComplete={mode === "register" ? "new-password" : "current-password"} minLength="8" onChange={(event) => setPassword(event.target.value)} required type="password" value={password} />
-                </label>
-                {error && <p className="form-error" role="alert">{error}</p>}
-                {message && <p className="form-success" role="status">{message}</p>}
-                <button className="checkout-button" disabled={busy || loading} type="submit">
-                  {busy ? "One moment…" : mode === "signin" ? "Sign in" : "Create account"} <span>→</span>
-                </button>
-                {mode === "signin" && (
-                  <button className="text-button forgot-button" disabled={busy} onClick={sendReset} type="button">Forgot your password?</button>
-                )}
-                <p className="mode-switch">
-                  {mode === "signin" ? "New here?" : "Already have an account?"}{" "}
-                  <button onClick={() => { setMode(mode === "signin" ? "register" : "signin"); setError(""); setMessage(""); }} type="button">
-                    {mode === "signin" ? "Create an account" : "Sign in"}
+                  <label>
+                    Password
+                    <input autoComplete={mode === "register" ? "new-password" : "current-password"} minLength="8" onChange={(event) => setPassword(event.target.value)} required type="password" value={password} />
+                  </label>
+                  {error && <p className="form-error" role="alert">{error}</p>}
+                  {message && <p className="form-success" role="status">{message}</p>}
+                  <button className="checkout-button" disabled={busy || loading} type="submit">
+                    {busy ? "One moment…" : mode === "signin" ? "Sign in" : "Create account"} <span>→</span>
                   </button>
-                </p>
-              </form>
+                  {mode === "signin" && (
+                    <button className="text-button forgot-button" disabled={busy} onClick={sendReset} type="button">Forgot your password?</button>
+                  )}
+                  <p className="mode-switch">
+                    {mode === "signin" ? "New here?" : "Already have an account?"}{" "}
+                    <button onClick={() => { setMode(mode === "signin" ? "register" : "signin"); setError(""); setMessage(""); }} type="button">
+                      {mode === "signin" ? "Create an account" : "Sign in"}
+                    </button>
+                  </p>
+                </form>
+                <div className="login-divider"><span>or continue with</span></div>
+                <button
+                  className="google-signin-button"
+                  disabled={busy || loading}
+                  onClick={signInGoogle}
+                  type="button"
+                >
+                  {googleBusy
+                    ? <span className="google-spinner" aria-hidden="true" />
+                    : <span className="google-signin-mark" aria-hidden="true">G</span>}
+                  {googleBusy ? "Connecting to Google…" : "Continue with Google"}
+                </button>
+              </>
             )}
           </>
         )}

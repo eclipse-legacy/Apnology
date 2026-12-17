@@ -4,8 +4,16 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/components/auth-provider";
 import AccountMenu from "@/components/account-menu";
+import ProductDescription from "@/components/product-description";
+import ThemeToggle from "@/components/theme-toggle";
 import { apiRequest } from "@/lib/api-client";
-import { getDiscountedPrice } from "@/lib/pricing";
+import {
+  getDiscountedPrice,
+  getOrderUnitPrice,
+  getMaxOrderQuantity,
+  getNextOrderQuantity,
+  getPreviousOrderQuantity,
+} from "@/lib/pricing";
 import {
   getCartSnapshot,
   getServerCartSnapshot,
@@ -37,8 +45,8 @@ function ProductArtwork({ product, index }) {
       aria-label={imageUrl ? product.name : `${product.category} product`}
       className={`product-image ${["lavender", "sand", "mint", "peach", "blue", "yellow"][index % 6]}`}
       role="img"
-      style={imageUrl ? { backgroundImage: `url("${imageUrl}")` } : undefined}
     >
+      {imageUrl && <span className="product-image-zoom" style={{ backgroundImage: `url("${imageUrl}")` }} aria-hidden="true" />}
       {!imageUrl && <span className="product-placeholder" aria-hidden="true">{product.name.slice(0, 1).toUpperCase()}</span>}
       {product.isFeatured && <span className="product-label product-featured-label">FEATURED</span>}
       {product.discountPercent > 0 && <span className="product-label product-discount-label">{product.discountPercent}% OFF</span>}
@@ -64,6 +72,11 @@ export default function Home() {
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [products, setProducts] = useState([]);
+  const [heroSlideIndex, setHeroSlideIndex] = useState(0);
+  const [heroCarouselPaused, setHeroCarouselPaused] = useState(false);
+  const [heroCarouselPointerPaused, setHeroCarouselPointerPaused] = useState(false);
+  const [heroCarouselFocusPaused, setHeroCarouselFocusPaused] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [nextCursor, setNextCursor] = useState(null);
   const [catalogState, setCatalogState] = useState("loading");
   const [catalogError, setCatalogError] = useState("");
@@ -79,6 +92,34 @@ export default function Home() {
   const [customer, setCustomer] = useState({ name: "", phone: "", address: "", deliveryArea: "" });
   const [deliveryFees, setDeliveryFees] = useState({ insideDhakaFee: 80, outsideDhakaFee: 120 });
   const [deliverySettingsError, setDeliverySettingsError] = useState("");
+  const heroSlides = useMemo(() => {
+    const priority = (product) =>
+      Number(Boolean(product.isFeatured)) * 2 + Number(product.discountPercent > 0);
+    return [...products].sort((left, right) => priority(right) - priority(left)).slice(0, 5);
+  }, [products]);
+  const activeHeroSlide = heroSlides.length
+    ? heroSlides[heroSlideIndex % heroSlides.length]
+    : null;
+  const carouselPaused = heroCarouselPaused ||
+    heroCarouselPointerPaused ||
+    heroCarouselFocusPaused ||
+    prefersReducedMotion;
+
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const updatePreference = () => setPrefersReducedMotion(preference.matches);
+    updatePreference();
+    preference.addEventListener("change", updatePreference);
+    return () => preference.removeEventListener("change", updatePreference);
+  }, []);
+
+  useEffect(() => {
+    if (heroSlides.length < 2 || carouselPaused) return undefined;
+    const timer = window.setTimeout(() => {
+      setHeroSlideIndex((current) => (current + 1) % heroSlides.length);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [carouselPaused, heroSlideIndex, heroSlides.length]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -190,16 +231,35 @@ export default function Home() {
     }))
     .filter((item) => item.product);
   const subtotal = pricedItems.reduce(
-    (total, item) => total + getDiscountedPrice(
-      item.variant?.price ?? item.product.price,
-      item.product.discountPercent,
-    ) * item.quantity,
+    (total, item) => {
+      const wholesalePrice = item.variant?.wholesalePrice ?? item.product.wholesalePrice;
+      const purchaseType = item.purchaseType || "retail";
+      const unitPrice = getOrderUnitPrice(
+        item.variant?.price ?? item.product.price,
+        item.product.discountPercent,
+        purchaseType === "wholesale" &&
+        (!Number.isSafeInteger(wholesalePrice) || wholesalePrice < 1)
+          ? "retail"
+          : purchaseType,
+        wholesalePrice,
+      );
+      return total + unitPrice * item.quantity;
+    },
     0,
   );
   const selectedCategory = categoryData.find((category) => category.name === activeCategory);
   const allCartItemsAvailable =
     pricedItems.length === cart.length &&
     pricedItems.every((item) => {
+      const purchaseType = item.purchaseType || "retail";
+      const wholesalePrice = item.variant?.wholesalePrice ?? item.product.wholesalePrice;
+      const wholesaleMinQuantity = item.product.wholesaleMinQuantity || 2;
+      if (purchaseType === "wholesale" &&
+        (!Number.isSafeInteger(wholesalePrice) ||
+          wholesalePrice < 1 ||
+          item.quantity < wholesaleMinQuantity)) {
+        return false;
+      }
       if (item.product.variants?.length) {
         return item.variant && item.variant.stock >= item.quantity;
       }
@@ -214,30 +274,78 @@ export default function Home() {
   function addToCart(product) {
     if (product.stock < 1 || product.variants?.length) return;
     updateCart((current) => {
-      const existing = current.find((item) => item.productId === product.id);
+      const existing = current.find((item) =>
+        item.productId === product.id &&
+        !item.variantId,
+      );
       if (existing) {
         return current.map((item) =>
-          item.productId === product.id
-            ? { ...item, quantity: Math.min(item.quantity + 1, 10) }
+          item.productId === product.id && !item.variantId
+            ? {
+              ...item,
+              quantity: getNextOrderQuantity(item.quantity, product.stock),
+              purchaseType: "retail",
+            }
             : item,
         );
       }
-      return [...current, { productId: product.id, quantity: 1 }];
+      return [...current, { productId: product.id, quantity: 1, purchaseType: "retail" }];
     });
     setCartProducts((current) => ({ ...current, [product.id]: product }));
     setNotice(`${product.name} added to your bag`);
   }
 
-  function changeQuantity(productId, variantId, delta) {
+  function changeQuantity(productId, variantId, purchaseType, delta) {
     updateCart((current) =>
       current
-        .map((item) =>
-          item.productId === productId && (item.variantId || "") === (variantId || "")
-            ? { ...item, quantity: item.quantity + delta }
-            : item,
-        )
+        .map((item) => {
+          if (
+            item.productId !== productId ||
+            (item.variantId || "") !== (variantId || "") ||
+            (item.purchaseType || "retail") !== purchaseType
+          ) {
+            return item;
+          }
+          const product = cartProducts[productId];
+          const variant = product?.variants?.find((entry) => entry.id === variantId);
+          const stock = product?.variants?.length ? variant?.stock || 0 : product?.stock || 0;
+          const quantity = delta > 0
+            ? getNextOrderQuantity(item.quantity, stock)
+            : getPreviousOrderQuantity(item.quantity);
+          return { ...item, quantity };
+        })
         .filter((item) => item.quantity > 0),
     );
+  }
+
+  function changePurchaseType(item, product, purchaseType) {
+    const variantId = item.variantId || "";
+    const variant = product?.variants?.find((entry) => entry.id === variantId);
+    const stock = product?.variants?.length ? variant?.stock || 0 : product?.stock || 0;
+    const wholesalePrice = variant?.wholesalePrice ?? product?.wholesalePrice;
+    const minQuantity = product?.wholesaleMinQuantity || 2;
+    if (purchaseType === "wholesale" &&
+      (!Number.isSafeInteger(wholesalePrice) || wholesalePrice < 1)) {
+      setCartError("Wholesale pricing is unavailable for this option.");
+      return;
+    }
+    const quantity = purchaseType === "wholesale"
+      ? Math.max(item.quantity, minQuantity)
+      : item.quantity;
+    if (purchaseType === "wholesale" && quantity > stock) {
+      setCartError(`Wholesale orders require at least ${minQuantity} units, but only ${stock} are in stock.`);
+      return;
+    }
+
+    updateCart((current) => {
+      return current.map((entry) =>
+        entry.productId === item.productId &&
+        (entry.variantId || "") === variantId
+          ? { ...entry, quantity, purchaseType }
+          : entry,
+      );
+    });
+    setCartError("");
   }
 
   async function loadMoreProducts() {
@@ -332,6 +440,7 @@ export default function Home() {
             <kbd>⌘ K</kbd>
           </label>
           <AccountMenu />
+          <ThemeToggle />
           <button className="bag-button" onClick={() => setCartOpen(true)} type="button">
             <BagIcon /><span>Bag</span><span className="bag-count">{cartCount}</span>
           </button>
@@ -348,16 +457,119 @@ export default function Home() {
           <a className="primary-button" href="#shop">Explore the collection <span>↗</span></a>
           <div className="hero-footnote"><span>✳</span> Considered design. Made for real life.</div>
         </div>
-        <div className="hero-art" aria-label="A curated collection of home and lifestyle essentials">
-          <div className="art-sun" />
-          <div className="art-caption">THE SLOW<br />LIVING EDIT <span>№ 01</span></div>
-          <div className="art-object art-vase"><i /></div>
-          <div className="art-object art-book"><i /><i /><i /></div>
-          <div className="art-object art-plant"><i /><i /><i /><b /></div>
-          <div className="art-shadow" />
-          <div className="art-sticker">A little<br />better,<br /><em>daily.</em></div>
-          <span className="art-note">OBJECTS WITH A PURPOSE</span>
-        </div>
+        {activeHeroSlide ? (
+          <div
+            aria-label="Featured products and offers"
+            aria-roledescription="carousel"
+            className={`hero-carousel${carouselPaused ? " paused" : ""}`}
+            onBlurCapture={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) {
+                setHeroCarouselFocusPaused(false);
+              }
+            }}
+            onFocusCapture={() => setHeroCarouselFocusPaused(true)}
+            onPointerEnter={() => setHeroCarouselPointerPaused(true)}
+            onPointerLeave={() => setHeroCarouselPointerPaused(false)}
+            role="region"
+          >
+            <Link
+              aria-label={`View ${activeHeroSlide.name}${activeHeroSlide.discountPercent > 0 ? `, ${activeHeroSlide.discountPercent}% off` : ""}`}
+              className="hero-carousel-slide"
+              href={`/products/${encodeURIComponent(activeHeroSlide.id)}`}
+              key={activeHeroSlide.id}
+            >
+              {activeHeroSlide.imageUrls?.[0] ? (
+                <span
+                  aria-hidden="true"
+                  className="hero-carousel-image-zoom"
+                  style={{ backgroundImage: `url("${activeHeroSlide.imageUrls[0]}")` }}
+                />
+              ) : (
+                <span aria-hidden="true" className="hero-carousel-placeholder">
+                  {activeHeroSlide.name.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <span aria-hidden="true" className="hero-carousel-shade" />
+              <span className="hero-carousel-info">
+                <span className="hero-carousel-badge">
+                  {activeHeroSlide.discountPercent > 0
+                    ? `${activeHeroSlide.discountPercent}% OFF`
+                    : activeHeroSlide.isFeatured ? "FEATURED" : "EXPLORE"}
+                </span>
+                <span className="hero-carousel-category">{activeHeroSlide.category}</span>
+                <strong>{activeHeroSlide.name}</strong>
+                <span className="hero-carousel-price">
+                  {activeHeroSlide.variants?.length ? "From " : ""}
+                  {formatPrice(getDiscountedPrice(activeHeroSlide.price, activeHeroSlide.discountPercent))}
+                  {activeHeroSlide.discountPercent > 0 && <del>{formatPrice(activeHeroSlide.price)}</del>}
+                </span>
+                <span className="hero-carousel-cta">Explore product <span aria-hidden="true">↗</span></span>
+              </span>
+            </Link>
+            {heroSlides.length > 1 && (
+              <div className="hero-carousel-controls">
+                <div className="hero-carousel-dots" aria-label="Choose a featured product" role="group">
+                  {heroSlides.map((slide, index) => (
+                    <button
+                      aria-label={`Show ${slide.name}`}
+                      aria-pressed={heroSlideIndex % heroSlides.length === index}
+                      className={heroSlideIndex % heroSlides.length === index ? "selected" : ""}
+                      key={slide.id}
+                      onClick={() => setHeroSlideIndex(index)}
+                      type="button"
+                    />
+                  ))}
+                </div>
+                <div className="hero-carousel-arrows">
+                  {!prefersReducedMotion && (
+                    <button
+                      aria-label={heroCarouselPaused ? "Resume automatic slide changes" : "Pause automatic slide changes"}
+                      onClick={() => {
+                        if (heroCarouselPaused) {
+                          setHeroCarouselPaused(false);
+                          setHeroCarouselPointerPaused(false);
+                          setHeroCarouselFocusPaused(false);
+                        } else {
+                          setHeroCarouselPaused(true);
+                        }
+                      }}
+                      type="button"
+                    >
+                      <span aria-hidden="true">{heroCarouselPaused ? "▶" : "Ⅱ"}</span>
+                    </button>
+                  )}
+                  <button
+                    aria-label="Previous featured product"
+                    onClick={() => setHeroSlideIndex((current) =>
+                      (current - 1 + heroSlides.length) % heroSlides.length)}
+                    type="button"
+                  >
+                    <span aria-hidden="true">←</span>
+                  </button>
+                  <button
+                    aria-label="Next featured product"
+                    onClick={() => setHeroSlideIndex((current) =>
+                      (current + 1) % heroSlides.length)}
+                    type="button"
+                  >
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="hero-art" aria-label="A curated collection of home and lifestyle essentials">
+            <div className="art-sun" />
+            <div className="art-caption">THE SLOW<br />LIVING EDIT <span>№ 01</span></div>
+            <div className="art-object art-vase"><i /></div>
+            <div className="art-object art-book"><i /><i /><i /></div>
+            <div className="art-object art-plant"><i /><i /><i /><b /></div>
+            <div className="art-shadow" />
+            <div className="art-sticker">A little<br />better,<br /><em>daily.</em></div>
+            <span className="art-note">OBJECTS WITH A PURPOSE</span>
+          </div>
+        )}
       </section>
 
       <div className="trust-strip">
@@ -434,8 +646,17 @@ export default function Home() {
         ) : products.length ? (
           <>
             <div className="product-grid">
-              {products.map((product, index) => (
-                <article className="product-card" key={product.id}>
+              {products.map((product, index) => {
+                const quantityInCart = cart.find((item) =>
+                  item.productId === product.id &&
+                  !item.variantId &&
+                  (item.purchaseType || "retail") === "retail",
+                )?.quantity || 0;
+                const maxQuantity = getMaxOrderQuantity(product.stock);
+                const wholesaleAvailable = (Number.isSafeInteger(product.wholesalePrice) && product.wholesalePrice >= 1) ||
+                  product.variants?.some((variant) => Number.isSafeInteger(variant.wholesalePrice) && variant.wholesalePrice >= 1);
+                return (
+                  <article className="product-card" key={product.id}>
                   <a className="product-detail-link" href={`/products/${encodeURIComponent(product.id)}`} aria-label={`View ${product.name}`}>
                     <ProductArtwork index={index} product={product} />
                   </a>
@@ -452,7 +673,18 @@ export default function Home() {
                         {product.discountPercent > 0 && <del>{formatPrice(product.price)}</del>}
                       </span>
                     </div>
-                    <p className="product-description">{product.description}</p>
+                    {wholesaleAvailable && (
+                      <p className="wholesale-product-note">
+                        Wholesale available from {product.wholesaleMinQuantity || 2} units
+                        {Number.isSafeInteger(product.wholesalePrice) && ` · ${formatPrice(product.wholesalePrice)} each`}
+                      </p>
+                    )}
+                    <ProductDescription
+                      className="product-description"
+                      description={product.description}
+                      productId={product.id}
+                      wordLimit={100}
+                    />
                     {product.variants?.length && product.stock > 0 ? (
                       <Link className="add-product-button" href={`/products/${encodeURIComponent(product.id)}`}>
                         Choose options <span>→</span>
@@ -460,16 +692,17 @@ export default function Home() {
                     ) : (
                       <button
                         className="add-product-button"
-                        disabled={product.stock < 1}
+                        disabled={product.stock < 1 || quantityInCart >= maxQuantity}
                         onClick={() => addToCart(product)}
                         type="button"
                       >
-                        {product.stock < 1 ? "Sold out" : "Add to bag"} <span>+</span>
+                        {product.stock < 1 ? "Sold out" : quantityInCart >= maxQuantity ? "In bag" : "Add to bag"} <span>+</span>
                       </button>
                     )}
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
             {nextCursor && (
               <button className="load-more-button" disabled={catalogState === "loading-more"} onClick={loadMoreProducts} type="button">
@@ -479,7 +712,7 @@ export default function Home() {
             {catalogError && <p className="inline-error" role="alert">{catalogError}</p>}
           </>
         ) : catalogState === "loading" ? (
-          <p className="loading-message">Finding the good things…</p>
+          <p className="loading-message is-loading" role="status">Finding the good things…</p>
         ) : (
           <div className="empty-results">
             <span>⌕</span>
@@ -537,6 +770,16 @@ export default function Home() {
                     const variant = product?.variants?.find((entry) => entry.id === item.variantId);
                     const lineStock = product?.variants?.length ? variant?.stock || 0 : product?.stock || 0;
                     const linePrice = variant?.price ?? product?.price ?? 0;
+                    const maxQuantity = getMaxOrderQuantity(lineStock);
+                    const purchaseType = item.purchaseType || "retail";
+                    const wholesalePrice = variant?.wholesalePrice ?? product?.wholesalePrice;
+                    const wholesaleAvailable = Number.isSafeInteger(wholesalePrice) && wholesalePrice >= 1;
+                    const unitPrice = getOrderUnitPrice(
+                      linePrice,
+                      product?.discountPercent || 0,
+                      purchaseType === "wholesale" && !wholesaleAvailable ? "retail" : purchaseType,
+                      wholesalePrice,
+                    );
                     return (
                       <div className="cart-item" key={`${item.productId}:${item.variantId || ""}`}>
                         <div className={`cart-thumbnail ${product ? "mint" : "sand"}`}>
@@ -545,19 +788,46 @@ export default function Home() {
                         <div className="cart-item-copy">
                           <h3>{product?.name || "Product unavailable"}</h3>
                           {variant && <span className="cart-variant-name">{variant.name}</span>}
+                          {product && (
+                            <label className="cart-purchase-type">
+                              Purchase type
+                              <select
+                                onChange={(event) => changePurchaseType(item, product, event.target.value)}
+                                value={purchaseType}
+                              >
+                                <option value="retail">Normal purchase</option>
+                                {(wholesaleAvailable || purchaseType === "wholesale") && (
+                                  <option
+                                    disabled={!wholesaleAvailable || lineStock < (product.wholesaleMinQuantity || 2)}
+                                    value="wholesale"
+                                  >
+                                    {wholesaleAvailable
+                                      ? `Wholesale · min ${product.wholesaleMinQuantity || 2}`
+                                      : "Wholesale unavailable"}
+                                  </option>
+                                )}
+                              </select>
+                            </label>
+                          )}
                           <span>
                             {product && (!product.variants?.length || variant)
-                              ? <>{formatPrice(getDiscountedPrice(linePrice, product.discountPercent))}{product.discountPercent > 0 && <del> {formatPrice(linePrice)}</del>}</>
+                              ? <>{formatPrice(unitPrice)}{purchaseType === "retail" && product.discountPercent > 0 && <del> {formatPrice(linePrice)}</del>}</>
                               : product?.variants?.length
                                 ? "Selected option unavailable"
                                 : cartError || "Checking current availability…"}
                           </span>
+                          {purchaseType === "wholesale" && item.quantity < (product?.wholesaleMinQuantity || 2) && (
+                            <span className="inline-error">Add at least {product?.wholesaleMinQuantity || 2} units for wholesale.</span>
+                          )}
                           {product && (!product.variants?.length || variant) && (
                             <div className="quantity-control">
-                              <button aria-label={`Decrease ${product.name} quantity`} disabled={item.quantity <= 1} onClick={() => changeQuantity(item.productId, item.variantId, -1)} type="button">−</button>
+                              <button aria-label={`Decrease ${product.name} quantity`} disabled={item.quantity <= (purchaseType === "wholesale" ? product?.wholesaleMinQuantity || 2 : 1)} onClick={() => changeQuantity(item.productId, item.variantId, purchaseType, -1)} type="button">−</button>
                               <span>{item.quantity}</span>
-                              <button aria-label={`Increase ${product.name} quantity`} disabled={item.quantity >= Math.min(lineStock, 10)} onClick={() => changeQuantity(item.productId, item.variantId, 1)} type="button">+</button>
+                              <button aria-label={`Increase ${product.name} quantity`} disabled={item.quantity >= maxQuantity} onClick={() => changeQuantity(item.productId, item.variantId, purchaseType, 1)} type="button">+</button>
                             </div>
+                          )}
+                          {purchaseType === "wholesale" && (
+                            <span className="wholesale-cart-note">Wholesale unit price selected</span>
                           )}
                           {product && lineStock < item.quantity && <span className="inline-error">Only {lineStock} in stock</span>}
                         </div>

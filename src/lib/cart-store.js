@@ -1,4 +1,5 @@
 export const CART_KEY = "apnology-cart-v2";
+export const MAX_CART_QUANTITY = 1_000_000;
 const CART_EVENT = "apnology-cart-change";
 
 export function subscribeToCart(callback) {
@@ -34,7 +35,8 @@ export function parseCart(snapshot) {
         )) ||
         !Number.isInteger(item.quantity) ||
         item.quantity < 1 ||
-        item.quantity > 10 ||
+        item.quantity > MAX_CART_QUANTITY ||
+        (item.purchaseType !== undefined && !["retail", "wholesale"].includes(item.purchaseType)) ||
         uniqueProducts.has(`${item.productId}:${item.variantId || ""}`)
       ) {
         return false;

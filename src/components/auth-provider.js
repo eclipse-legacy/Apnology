@@ -10,12 +10,14 @@ import {
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  GoogleAuthProvider,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reload,
   sendPasswordResetEmail,
   sendEmailVerification,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
   updatePassword,
@@ -74,6 +76,11 @@ export function AuthProvider({ children }) {
   const actions = useMemo(() => ({
     async signIn(email, password) {
       return signInWithEmailAndPassword(getFirebaseAuth(), email, password);
+    },
+    async signInWithGoogle() {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      return signInWithPopup(getFirebaseAuth(), provider);
     },
     async register(name, email, password) {
       const credential = await createUserWithEmailAndPassword(
