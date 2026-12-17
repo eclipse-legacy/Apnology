@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import AccountMenu from "@/components/account-menu";
+import { useAuth } from "@/components/auth-provider";
 import { apiRequest } from "@/lib/api-client";
 import { getDiscountedPrice } from "@/lib/pricing";
 import { getCartSnapshot, getServerCartSnapshot, parseCart, subscribeToCart, updateCart } from "@/lib/cart-store";
@@ -14,12 +15,21 @@ function formatPrice(amount) {
 
 export default function ProductPage() {
   const { productId } = useParams();
+  const { user } = useAuth();
   const cartSnapshot = useSyncExternalStore(subscribeToCart, getCartSnapshot, getServerCartSnapshot);
   const [product, setProduct] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [selectedImage, setSelectedImage] = useState(0);
+  const [selectedVariantId, setSelectedVariantId] = useState("");
+  const [reviews, setReviews] = useState([]);
+  const [averageRating, setAverageRating] = useState(null);
+  const [reviewCount, setReviewCount] = useState(0);
+  const [reviewForm, setReviewForm] = useState({ rating: "5", title: "", body: "" });
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewNotice, setReviewNotice] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -32,6 +42,7 @@ export default function ProductPage() {
         }
         setProduct(foundProduct);
         setSelectedImage(0);
+        setSelectedVariantId(foundProduct.variants?.find((variant) => variant.stock > 0)?.id || foundProduct.variants?.[0]?.id || "");
       })
       .catch((requestError) => {
         if (requestError.name !== "AbortError") setError(requestError.message);
@@ -42,22 +53,76 @@ export default function ProductPage() {
     return () => controller.abort();
   }, [productId]);
 
+  useEffect(() => {
+    if (!product?.id) return undefined;
+    const controller = new AbortController();
+    apiRequest(`/api/products/${encodeURIComponent(product.id)}/reviews`, {
+      signal: controller.signal,
+    })
+      .then((result) => {
+        setReviews(result.reviews);
+        setAverageRating(result.averageRating);
+        setReviewCount(result.reviewCount);
+      })
+      .catch((requestError) => {
+        if (requestError.name !== "AbortError") setReviewError(requestError.message);
+      });
+    return () => controller.abort();
+  }, [product?.id]);
+
   const cartCount = parseCart(cartSnapshot).reduce((total, item) => total + item.quantity, 0);
+  const selectedVariant = product?.variants?.find((variant) => variant.id === selectedVariantId);
+  const selectedPrice = selectedVariant?.price ?? product?.price ?? 0;
+  const selectedStock = product?.variants?.length
+    ? selectedVariant?.stock || 0
+    : product?.stock || 0;
 
   function addToCart() {
-    if (!product || product.stock < 1) return;
+    if (!product || selectedStock < 1 || (product.variants?.length && !selectedVariant)) return;
     updateCart((current) => {
-      const existing = current.find((item) => item.productId === product.id);
+      const variantId = selectedVariant?.id;
+      const existing = current.find((item) =>
+        item.productId === product.id && (item.variantId || "") === (variantId || ""),
+      );
       if (existing) {
         return current.map((item) =>
-          item.productId === product.id
+          item.productId === product.id && (item.variantId || "") === (variantId || "")
             ? { ...item, quantity: Math.min(item.quantity + 1, 10) }
             : item,
         );
       }
-      return [...current, { productId: product.id, quantity: 1 }];
+      return [...current, {
+        productId: product.id,
+        ...(variantId ? { variantId } : {}),
+        quantity: 1,
+      }];
     });
-    setNotice(`${product.name} added to your bag.`);
+    setNotice(`${product.name}${selectedVariant ? ` · ${selectedVariant.name}` : ""} added to your bag.`);
+  }
+
+  async function submitReview(event) {
+    event.preventDefault();
+    if (!user?.emailVerified) return;
+    setReviewBusy(true);
+    setReviewError("");
+    setReviewNotice("");
+    try {
+      await apiRequest(`/api/products/${encodeURIComponent(product.id)}/reviews`, {
+        user,
+        method: "POST",
+        body: {
+          rating: Number(reviewForm.rating),
+          title: reviewForm.title,
+          body: reviewForm.body,
+        },
+      });
+      setReviewForm({ rating: "5", title: "", body: "" });
+      setReviewNotice("Thanks for sharing. Your review will appear after it is approved.");
+    } catch (requestError) {
+      setReviewError(requestError.message);
+    } finally {
+      setReviewBusy(false);
+    }
   }
 
   return (
@@ -109,15 +174,28 @@ export default function ProductPage() {
             <section className="product-detail-copy">
               <p className="eyebrow">{product.category.toUpperCase()}</p>
               <h1>{product.name}</h1>
+              {product.isFeatured && <span className="product-featured-badge">Featured product</span>}
               <p className="product-detail-price">
-                {formatPrice(getDiscountedPrice(product.price, product.discountPercent))}
-                {product.discountPercent > 0 && <del>{formatPrice(product.price)}</del>}
+                {formatPrice(getDiscountedPrice(selectedPrice, product.discountPercent))}
+                {product.discountPercent > 0 && <del>{formatPrice(selectedPrice)}</del>}
                 <span>BDT{product.discountPercent > 0 ? ` · ${product.discountPercent}% off` : ""}</span>
               </p>
               <p className="product-detail-description">{product.description || "A considered essential for everyday living."}</p>
-              <p className="product-detail-stock">{product.stock > 0 ? `${product.stock} in stock` : "Currently unavailable"}</p>
-              <button className="checkout-button detail-add-button" disabled={product.stock < 1} onClick={addToCart} type="button">
-                {product.stock > 0 ? "Add to bag" : "Sold out"} <span>+</span>
+              {product.variants?.length > 0 && (
+                <label className="variant-picker">
+                  Choose an option
+                  <select onChange={(event) => setSelectedVariantId(event.target.value)} value={selectedVariantId}>
+                    {product.variants.map((variant) => (
+                      <option key={variant.id} value={variant.id}>
+                        {variant.name} · {formatPrice(getDiscountedPrice(variant.price, product.discountPercent))} · {variant.stock > 0 ? `${variant.stock} in stock` : "Sold out"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <p className="product-detail-stock">{selectedStock > 0 ? `${selectedStock} in stock` : "Currently unavailable"}</p>
+              <button className="checkout-button detail-add-button" disabled={selectedStock < 1} onClick={addToCart} type="button">
+                {selectedStock > 0 ? "Add to bag" : "Sold out"} <span>+</span>
               </button>
               {notice && <p className="form-success" role="status">{notice}</p>}
               <div className="product-detail-policies">
@@ -128,6 +206,53 @@ export default function ProductPage() {
               <Link className="back-link" href="/#shop">← Back to the collection</Link>
             </section>
           </div>
+        )}
+        {product && !loading && !error && (
+          <section aria-labelledby="product-reviews-title" className="product-reviews">
+            <div className="product-reviews-heading">
+              <div>
+                <p className="eyebrow">CUSTOMER NOTES</p>
+                <h2 id="product-reviews-title">Product reviews</h2>
+              </div>
+              <p>{averageRating ? `★ ${averageRating} · ${reviewCount} review${reviewCount === 1 ? "" : "s"}` : "No approved reviews yet"}</p>
+            </div>
+            {reviewError && <p className="form-error" role="alert">{reviewError}</p>}
+            {reviewNotice && <p className="form-success" role="status">{reviewNotice}</p>}
+            {user?.emailVerified ? (
+              <form className="product-review-form" onSubmit={submitReview}>
+                <h3>Share your experience</h3>
+                <p>Reviews are available to customers with a delivered order and are published after moderation.</p>
+                <label>Rating
+                  <select onChange={(event) => setReviewForm({ ...reviewForm, rating: event.target.value })} value={reviewForm.rating}>
+                    {[5, 4, 3, 2, 1].map((rating) => <option key={rating} value={rating}>{rating} star{rating === 1 ? "" : "s"}</option>)}
+                  </select>
+                </label>
+                <label>Title (optional)
+                  <input maxLength="100" onChange={(event) => setReviewForm({ ...reviewForm, title: event.target.value })} value={reviewForm.title} />
+                </label>
+                <label>Your review
+                  <textarea maxLength="1000" minLength="10" onChange={(event) => setReviewForm({ ...reviewForm, body: event.target.value })} required rows="4" value={reviewForm.body} />
+                </label>
+                <button className="checkout-button admin-save" disabled={reviewBusy} type="submit">{reviewBusy ? "Submitting…" : "Submit review"} <span>→</span></button>
+              </form>
+            ) : (
+              <p className="product-review-signin"><Link href="/login">Sign in with a verified account</Link> to review after a delivered purchase.</p>
+            )}
+            {reviews.length ? (
+              <div className="product-review-list">
+                {reviews.map((review) => (
+                  <article className="product-review-card" key={review.id}>
+                    <p className="product-review-rating" aria-label={`${review.rating} out of 5 stars`}>{"★".repeat(review.rating)}{"☆".repeat(5 - review.rating)}</p>
+                    {review.title && <h3>{review.title}</h3>}
+                    <p>{review.body}</p>
+                    <small>{review.customerName} · {review.createdAt ? new Intl.DateTimeFormat("en-BD", { dateStyle: "medium" }).format(new Date(review.createdAt)) : "Recent"}</small>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="product-review-empty">Approved customer reviews will appear here.</p>
+            )}
+          </section>
         )}
       </div>
     </main>

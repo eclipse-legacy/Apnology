@@ -42,6 +42,30 @@ test("checkout validation rejects duplicate products and invalid quantities", ()
   );
 });
 
+test("checkout validation accepts separate variants of the same product", () => {
+  const result = validateOrderInput({
+    ...validOrder,
+    items: [
+      { productId: "catalog_item_1", variantId: "blue", quantity: 1 },
+      { productId: "catalog_item_1", variantId: "green", quantity: 2 },
+    ],
+  });
+  assert.deepEqual(result.items, [
+    { productId: "catalog_item_1", variantId: "blue", quantity: 1 },
+    { productId: "catalog_item_1", variantId: "green", quantity: 2 },
+  ]);
+  assert.throws(
+    () => validateOrderInput({
+      ...validOrder,
+      items: [
+        { productId: "catalog_item_1", variantId: "blue", quantity: 1 },
+        { productId: "catalog_item_1", variantId: "blue", quantity: 2 },
+      ],
+    }),
+    { code: "invalid_input" },
+  );
+});
+
 test("checkout validation rejects malformed customer phone numbers", () => {
   assert.throws(
     () => validateOrderInput({
@@ -135,6 +159,81 @@ test("product validation supports up to eight HTTPS images", () => {
       price: 2500,
       stock: 3,
       imageUrls: [...imageUrls, "https://images.example.com/extra.png"],
+    }),
+    { code: "invalid_input" },
+  );
+});
+
+test("product validation accepts optional costs on products and purchasable variants", () => {
+  const product = validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    price: 2500,
+    costPrice: 1200,
+    stock: 3,
+    variants: [
+      { id: "black", name: "Black", sku: "", barcode: "", price: 2500, costPrice: 1300, stock: 3 },
+    ],
+  });
+  assert.equal(product.costPrice, 1200);
+  assert.equal(product.variants[0].costPrice, 1300);
+
+  const withoutCost = validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    price: 2500,
+    stock: 3,
+  });
+  assert.equal(withoutCost.costPrice, null);
+  assert.equal(withoutCost.variants.length, 0);
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      costPrice: -1,
+      stock: 3,
+    }),
+    { code: "invalid_input" },
+  );
+});
+
+test("product validation derives price and stock from unique variants", () => {
+  const product = validateProductInput({
+    name: "Useful Lamp",
+    category: "Home",
+    price: 2500,
+    stock: 9,
+    variants: [
+      { id: "black", name: "Black", sku: "LAMP-BLK", barcode: "", price: 2800, stock: 2 },
+      { id: "white", name: "White", sku: "LAMP-WHT", barcode: "", price: 2400, stock: 3 },
+    ],
+  });
+  assert.equal(product.price, 2400);
+  assert.equal(product.stock, 5);
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      stock: 9,
+      variants: [
+        { id: "same", name: "Black", sku: "", barcode: "", price: 2800, stock: 2 },
+        { id: "same", name: "White", sku: "", barcode: "", price: 2400, stock: 3 },
+      ],
+    }),
+    { code: "invalid_input" },
+  );
+  assert.throws(
+    () => validateProductInput({
+      name: "Useful Lamp",
+      category: "Home",
+      price: 2500,
+      stock: 9,
+      sku: "LAMP-001",
+      variants: [
+        { id: "black", name: "Black", sku: "lamp-001", barcode: "", price: 2800, stock: 2 },
+      ],
     }),
     { code: "invalid_input" },
   );

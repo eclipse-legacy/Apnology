@@ -28,14 +28,18 @@ export function parseCart(snapshot) {
         !item ||
         typeof item.productId !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(item.productId) ||
+        (item.variantId !== undefined && (
+          typeof item.variantId !== "string" ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(item.variantId)
+        )) ||
         !Number.isInteger(item.quantity) ||
         item.quantity < 1 ||
         item.quantity > 10 ||
-        uniqueProducts.has(item.productId)
+        uniqueProducts.has(`${item.productId}:${item.variantId || ""}`)
       ) {
         return false;
       }
-      uniqueProducts.add(item.productId);
+      uniqueProducts.add(`${item.productId}:${item.variantId || ""}`);
       return true;
     });
   } catch {

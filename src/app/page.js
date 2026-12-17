@@ -14,7 +14,8 @@ import {
   updateCart,
 } from "@/lib/cart-store";
 
-const categories = ["Everything", "Home", "Accessories", "Kitchen", "Workspace"];
+const initialCategories = ["Home", "Accessories", "Kitchen", "Workspace"]
+  .map((name) => ({ id: name.toLowerCase(), name, subcategories: [] }));
 
 function formatPrice(amount) {
   return `৳${Number(amount || 0).toLocaleString("en-BD")}`;
@@ -39,6 +40,7 @@ function ProductArtwork({ product, index }) {
       style={imageUrl ? { backgroundImage: `url("${imageUrl}")` } : undefined}
     >
       {!imageUrl && <span className="product-placeholder" aria-hidden="true">{product.name.slice(0, 1).toUpperCase()}</span>}
+      {product.isFeatured && <span className="product-label product-featured-label">FEATURED</span>}
       {product.discountPercent > 0 && <span className="product-label product-discount-label">{product.discountPercent}% OFF</span>}
       {product.stock === 0 && <span className="product-label">SOLD OUT</span>}
     </div>
@@ -55,6 +57,9 @@ export default function Home() {
   const cart = useMemo(() => parseCart(cartSnapshot), [cartSnapshot]);
   const verifiedUser = user?.emailVerified ? user : null;
   const [activeCategory, setActiveCategory] = useState("Everything");
+  const [activeSubcategory, setActiveSubcategory] = useState("");
+  const [categoryData, setCategoryData] = useState(initialCategories);
+  const [categoryError, setCategoryError] = useState("");
   const [search, setSearch] = useState("");
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
@@ -77,6 +82,19 @@ export default function Home() {
 
   useEffect(() => {
     const controller = new AbortController();
+    apiRequest("/api/categories", { signal: controller.signal })
+      .then((result) => {
+        setCategoryData(result.categories);
+        setCategoryError("");
+      })
+      .catch((error) => {
+        if (error.name !== "AbortError") setCategoryError(error.message);
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setCatalogState("loading");
       setCatalogError("");
@@ -84,6 +102,7 @@ export default function Home() {
       setNextCursor(null);
       const params = new URLSearchParams({ limit: "24" });
       if (activeCategory !== "Everything") params.set("category", activeCategory);
+      if (activeSubcategory) params.set("subcategory", activeSubcategory);
       if (search.trim()) params.set("q", search.trim());
       if (minPrice !== "") params.set("minPrice", minPrice);
       if (maxPrice !== "") params.set("maxPrice", maxPrice);
@@ -103,7 +122,7 @@ export default function Home() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeCategory, maxPrice, minPrice, search]);
+  }, [activeCategory, activeSubcategory, maxPrice, minPrice, search]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -118,7 +137,7 @@ export default function Home() {
     return () => controller.abort();
   }, []);
 
-  const cartProductIds = cart.map((item) => item.productId).join(",");
+  const cartProductIds = [...new Set(cart.map((item) => item.productId))].join(",");
   useEffect(() => {
     if (!cartProductIds) return undefined;
     const controller = new AbortController();
@@ -164,15 +183,28 @@ export default function Home() {
 
   const cartCount = cart.reduce((total, item) => total + item.quantity, 0);
   const pricedItems = cart
-    .map((item) => ({ ...item, product: cartProducts[item.productId] }))
+    .map((item) => ({
+      ...item,
+      product: cartProducts[item.productId],
+      variant: cartProducts[item.productId]?.variants?.find((variant) => variant.id === item.variantId),
+    }))
     .filter((item) => item.product);
   const subtotal = pricedItems.reduce(
-    (total, item) => total + getDiscountedPrice(item.product.price, item.product.discountPercent) * item.quantity,
+    (total, item) => total + getDiscountedPrice(
+      item.variant?.price ?? item.product.price,
+      item.product.discountPercent,
+    ) * item.quantity,
     0,
   );
+  const selectedCategory = categoryData.find((category) => category.name === activeCategory);
   const allCartItemsAvailable =
     pricedItems.length === cart.length &&
-    pricedItems.every((item) => item.product.stock >= item.quantity);
+    pricedItems.every((item) => {
+      if (item.product.variants?.length) {
+        return item.variant && item.variant.stock >= item.quantity;
+      }
+      return item.product.stock >= item.quantity;
+    });
   const deliveryFee = customer.deliveryArea === "inside_dhaka"
     ? deliveryFees.insideDhakaFee
     : customer.deliveryArea === "outside_dhaka"
@@ -180,7 +212,7 @@ export default function Home() {
       : 0;
 
   function addToCart(product) {
-    if (product.stock < 1) return;
+    if (product.stock < 1 || product.variants?.length) return;
     updateCart((current) => {
       const existing = current.find((item) => item.productId === product.id);
       if (existing) {
@@ -196,11 +228,11 @@ export default function Home() {
     setNotice(`${product.name} added to your bag`);
   }
 
-  function changeQuantity(productId, delta) {
+  function changeQuantity(productId, variantId, delta) {
     updateCart((current) =>
       current
         .map((item) =>
-          item.productId === productId
+          item.productId === productId && (item.variantId || "") === (variantId || "")
             ? { ...item, quantity: item.quantity + delta }
             : item,
         )
@@ -214,6 +246,7 @@ export default function Home() {
     setCatalogError("");
     const params = new URLSearchParams({ limit: "24", cursor: nextCursor });
     if (activeCategory !== "Everything") params.set("category", activeCategory);
+    if (activeSubcategory) params.set("subcategory", activeSubcategory);
     if (search.trim()) params.set("q", search.trim());
     if (minPrice !== "") params.set("minPrice", minPrice);
     if (maxPrice !== "") params.set("maxPrice", maxPrice);
@@ -246,7 +279,11 @@ export default function Home() {
         body: {
           idempotencyKey: requestKey,
           customer,
-          items: cart.map(({ productId, quantity }) => ({ productId, quantity })),
+          items: cart.map(({ productId, variantId, quantity }) => ({
+            productId,
+            ...(variantId ? { variantId } : {}),
+            quantity,
+          })),
         },
       });
       updateCart([]);
@@ -340,18 +377,44 @@ export default function Home() {
         </div>
         <div className="shop-controls">
           <div className="category-list" aria-label="Filter by category">
-            {categories.map((category) => (
+            {["Everything", ...categoryData.map((category) => category.name)].map((category) => (
               <button
                 aria-pressed={activeCategory === category}
                 className={`category-button${activeCategory === category ? " selected" : ""}`}
                 key={category}
-                onClick={() => setActiveCategory(category)}
+                onClick={() => {
+                  setActiveCategory(category);
+                  setActiveSubcategory("");
+                }}
                 type="button"
               >
                 {category}
               </button>
             ))}
           </div>
+          {selectedCategory?.subcategories?.length > 0 && (
+            <div className="subcategory-list" aria-label={`Filter ${activeCategory} by subcategory`}>
+              <button
+                aria-pressed={!activeSubcategory}
+                className={!activeSubcategory ? "subcategory-button selected" : "subcategory-button"}
+                onClick={() => setActiveSubcategory("")}
+                type="button"
+              >
+                All {activeCategory}
+              </button>
+              {selectedCategory.subcategories.map((subcategory) => (
+                <button
+                  aria-pressed={activeSubcategory === subcategory}
+                  className={activeSubcategory === subcategory ? "subcategory-button selected" : "subcategory-button"}
+                  key={subcategory}
+                  onClick={() => setActiveSubcategory(subcategory)}
+                  type="button"
+                >
+                  {subcategory}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="price-filter" aria-label="Filter products by price">
             <label>Min ৳<input aria-label="Minimum price in BDT" max="10000000" min="0" onChange={(event) => setMinPrice(event.target.value)} placeholder="Any" type="number" value={minPrice} /></label>
             <label>Max ৳<input aria-label="Maximum price in BDT" max="10000000" min="0" onChange={(event) => setMaxPrice(event.target.value)} placeholder="Any" type="number" value={maxPrice} /></label>
@@ -360,6 +423,7 @@ export default function Home() {
             {catalogState === "loading" ? "Loading the collection…" : `${products.length}${nextCursor ? "+" : ""} products`}
           </span>
         </div>
+        {categoryError && <p className="inline-error" role="alert">Categories could not be loaded: {categoryError}</p>}
 
         {catalogState === "error" ? (
           <div className="configuration-alert catalog-alert" role="alert">
@@ -381,21 +445,28 @@ export default function Home() {
                       <span className="stock-note">{product.stock > 0 ? `${product.stock} left` : "Sold out"}</span>
                     </div>
                     <div className="product-meta">
-                      <span>{product.category}</span>
+                      <span>{product.category}{product.subcategory ? ` · ${product.subcategory}` : ""}</span>
                       <span className="price">
+                        {product.variants?.length ? "From " : ""}
                         {formatPrice(getDiscountedPrice(product.price, product.discountPercent))}
                         {product.discountPercent > 0 && <del>{formatPrice(product.price)}</del>}
                       </span>
                     </div>
                     <p className="product-description">{product.description}</p>
-                    <button
-                      className="add-product-button"
-                      disabled={product.stock < 1}
-                      onClick={() => addToCart(product)}
-                      type="button"
-                    >
-                      {product.stock < 1 ? "Sold out" : "Add to bag"} <span>+</span>
-                    </button>
+                    {product.variants?.length && product.stock > 0 ? (
+                      <Link className="add-product-button" href={`/products/${encodeURIComponent(product.id)}`}>
+                        Choose options <span>→</span>
+                      </Link>
+                    ) : (
+                      <button
+                        className="add-product-button"
+                        disabled={product.stock < 1}
+                        onClick={() => addToCart(product)}
+                        type="button"
+                      >
+                        {product.stock < 1 ? "Sold out" : "Add to bag"} <span>+</span>
+                      </button>
+                    )}
                   </div>
                 </article>
               ))}
@@ -414,7 +485,7 @@ export default function Home() {
             <span>⌕</span>
             <h3>{search ? "No products matched that search." : "The catalog is waiting for its first products."}</h3>
             <p>{search ? "Try another search or choose a different category." : "An authorized store admin can add products from the admin dashboard."}</p>
-            {(search || minPrice || maxPrice) && <button onClick={() => { setSearch(""); setMinPrice(""); setMaxPrice(""); setActiveCategory("Everything"); }} type="button">Show all products</button>}
+            {(search || minPrice || maxPrice || activeCategory !== "Everything" || activeSubcategory) && <button onClick={() => { setSearch(""); setMinPrice(""); setMaxPrice(""); setActiveCategory("Everything"); setActiveSubcategory(""); }} type="button">Show all products</button>}
           </div>
         )}
       </section>
@@ -463,28 +534,34 @@ export default function Home() {
                 <div className="cart-items">
                   {cart.map((item) => {
                     const product = cartProducts[item.productId];
+                    const variant = product?.variants?.find((entry) => entry.id === item.variantId);
+                    const lineStock = product?.variants?.length ? variant?.stock || 0 : product?.stock || 0;
+                    const linePrice = variant?.price ?? product?.price ?? 0;
                     return (
-                      <div className="cart-item" key={item.productId}>
+                      <div className="cart-item" key={`${item.productId}:${item.variantId || ""}`}>
                         <div className={`cart-thumbnail ${product ? "mint" : "sand"}`}>
                           <span>{product?.name?.slice(0, 1) || "?"}</span>
                         </div>
                         <div className="cart-item-copy">
                           <h3>{product?.name || "Product unavailable"}</h3>
+                          {variant && <span className="cart-variant-name">{variant.name}</span>}
                           <span>
-                            {product
-                              ? <>{formatPrice(getDiscountedPrice(product.price, product.discountPercent))}{product.discountPercent > 0 && <del> {formatPrice(product.price)}</del>}</>
-                              : cartError || "Checking current availability…"}
+                            {product && (!product.variants?.length || variant)
+                              ? <>{formatPrice(getDiscountedPrice(linePrice, product.discountPercent))}{product.discountPercent > 0 && <del> {formatPrice(linePrice)}</del>}</>
+                              : product?.variants?.length
+                                ? "Selected option unavailable"
+                                : cartError || "Checking current availability…"}
                           </span>
-                          {product && (
+                          {product && (!product.variants?.length || variant) && (
                             <div className="quantity-control">
-                              <button aria-label={`Decrease ${product.name} quantity`} disabled={item.quantity <= 1} onClick={() => changeQuantity(item.productId, -1)} type="button">−</button>
+                              <button aria-label={`Decrease ${product.name} quantity`} disabled={item.quantity <= 1} onClick={() => changeQuantity(item.productId, item.variantId, -1)} type="button">−</button>
                               <span>{item.quantity}</span>
-                              <button aria-label={`Increase ${product.name} quantity`} disabled={item.quantity >= Math.min(product.stock, 10)} onClick={() => changeQuantity(item.productId, 1)} type="button">+</button>
+                              <button aria-label={`Increase ${product.name} quantity`} disabled={item.quantity >= Math.min(lineStock, 10)} onClick={() => changeQuantity(item.productId, item.variantId, 1)} type="button">+</button>
                             </div>
                           )}
-                          {product && product.stock < item.quantity && <span className="inline-error">Only {product.stock} in stock</span>}
+                          {product && lineStock < item.quantity && <span className="inline-error">Only {lineStock} in stock</span>}
                         </div>
-                        <button aria-label={`Remove ${product?.name || "unavailable product"}`} className="remove-item" onClick={() => updateCart((current) => current.filter((entry) => entry.productId !== item.productId))} type="button">×</button>
+                        <button aria-label={`Remove ${product?.name || "unavailable product"}`} className="remove-item" onClick={() => updateCart((current) => current.filter((entry) => entry.productId !== item.productId || (entry.variantId || "") !== (item.variantId || "")))} type="button">×</button>
                       </div>
                     );
                   })}

@@ -1,7 +1,7 @@
 import { getAdminDb, FieldValue } from "@/lib/firebase/admin";
 import { ApiError, errorResponse, readJson } from "@/lib/server/api-error";
 import { requireStaff } from "@/lib/server/auth";
-import { cancelOrderInTransaction } from "@/lib/server/orders";
+import { cancelOrderInTransaction, serializeOrder } from "@/lib/server/orders";
 
 export const runtime = "nodejs";
 
@@ -26,7 +26,7 @@ export async function PATCH(request, { params }) {
     const orderRef = db.collection("orders").doc(orderId);
 
     if (status === "cancelled") {
-      const order = await db.runTransaction((transaction) =>
+      await db.runTransaction((transaction) =>
         cancelOrderInTransaction({
           db,
           transaction,
@@ -34,7 +34,7 @@ export async function PATCH(request, { params }) {
           actorUid: user.uid,
         }),
       );
-      return Response.json({ order: { id: orderId, status: order.status } });
+      return Response.json({ order: serializeOrder(await orderRef.get()) });
     }
 
     if (!["confirmed", "processing", "shipped", "delivered"].includes(status)) {
@@ -69,7 +69,7 @@ export async function PATCH(request, { params }) {
       });
     });
 
-    return Response.json({ order: { id: orderId, status } });
+    return Response.json({ order: serializeOrder(await orderRef.get()) });
   } catch (error) {
     return errorResponse(error);
   }

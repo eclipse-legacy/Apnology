@@ -1,5 +1,6 @@
 import { ApiError } from "@/lib/server/api-error";
 import { FieldValue } from "@/lib/firebase/admin";
+import { serializeCustomerOrderItems } from "./order-serialization.js";
 
 const CANCELLABLE_STATUSES = new Set(["pending", "confirmed"]);
 
@@ -27,33 +28,55 @@ export async function cancelOrderInTransaction({
   }
 
   const items = Array.isArray(order.items) ? order.items : [];
-  const productRefs = items.map((item) => db.collection("products").doc(item.productId));
+  const productIds = [...new Set(items.map((item) => item.productId))];
+  const productRefs = productIds.map((productId) => db.collection("products").doc(productId));
   const productSnapshots = productRefs.length ? await transaction.getAll(...productRefs) : [];
   if (productSnapshots.some((snapshot) => !snapshot.exists)) {
     throw new ApiError(409, "inventory_record_missing", "Order inventory could not be restored.");
   }
-  if (
-    productSnapshots.some((snapshot, index) => {
-      const stock = snapshot.get("stock");
-      const quantity = items[index]?.quantity;
-      return (
-        !Number.isSafeInteger(stock) ||
-        stock < 0 ||
-        !Number.isSafeInteger(quantity) ||
-        quantity < 1
-      );
-    })
-  ) {
-    throw new ApiError(409, "inventory_record_invalid", "Order inventory could not be restored.");
+  const inventory = new Map(productSnapshots.map((snapshot) => [snapshot.id, {
+    snapshot,
+    stock: snapshot.get("stock"),
+    variants: Array.isArray(snapshot.get("variants"))
+      ? snapshot.get("variants").map((variant) => ({ ...variant }))
+      : [],
+  }]));
+  for (const item of items) {
+    const quantity = item.quantity;
+    const product = inventory.get(item.productId);
+    if (!product || !Number.isSafeInteger(quantity) || quantity < 1) {
+      throw new ApiError(409, "inventory_record_invalid", "Order inventory could not be restored.");
+    }
+    if (!Number.isSafeInteger(product.stock) || product.stock < 0) {
+      throw new ApiError(409, "inventory_record_invalid", "Order inventory could not be restored.");
+    }
+
+    if (item.variantId) {
+      const variant = product.variants.find((entry) => entry.id === item.variantId);
+      if (!variant) {
+        throw new ApiError(409, "inventory_record_missing", "Order inventory could not be restored.");
+      }
+      if (!Number.isSafeInteger(variant.stock) || variant.stock < 0) {
+        throw new ApiError(409, "inventory_record_invalid", "Order inventory could not be restored.");
+      }
+      variant.stock += quantity;
+    } else if (product.variants.length) {
+      throw new ApiError(409, "inventory_record_missing", "Order inventory could not be restored.");
+    }
+    product.stock += quantity;
+    if (!Number.isSafeInteger(product.stock)) {
+      throw new ApiError(409, "inventory_record_invalid", "Order inventory could not be restored.");
+    }
   }
 
   const now = FieldValue.serverTimestamp();
-  productSnapshots.forEach((snapshot, index) => {
+  for (const { snapshot, stock, variants } of inventory.values()) {
     transaction.update(snapshot.ref, {
-      stock: snapshot.get("stock") + items[index].quantity,
+      stock,
+      ...(variants.length ? { variants } : {}),
       updatedAt: now,
     });
-  });
+  }
 
   transaction.update(orderRef, {
     status: "cancelled",
@@ -78,9 +101,11 @@ export async function cancelOrderInTransaction({
 
 export function serializeOrder(snapshot) {
   const data = snapshot.data();
+  const items = serializeCustomerOrderItems(data.items);
   return {
     id: snapshot.id,
     ...data,
+    items,
     createdAt: data.createdAt?.toDate?.().toISOString() || null,
     updatedAt: data.updatedAt?.toDate?.().toISOString() || null,
     statusHistory: (data.statusHistory || []).map((entry) => ({

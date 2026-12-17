@@ -113,8 +113,8 @@ export default function CustomerOrdersPage() {
                 </div>
                 <div className="order-lines">
                   {order.items.map((item) => (
-                    <div className="order-line" key={item.productId}>
-                      <span>{item.name} × {item.quantity}{item.discountPercent > 0 ? ` · ${item.discountPercent}% off` : ""}</span><strong>{formatPrice(item.lineTotal)}</strong>
+                    <div className="order-line" key={`${item.productId}:${item.variantId || ""}`}>
+                      <span>{item.name}{item.variantName ? ` · ${item.variantName}` : ""} × {item.quantity}{item.discountPercent > 0 ? ` · ${item.discountPercent}% off` : ""}</span><strong>{formatPrice(item.lineTotal)}</strong>
                     </div>
                   ))}
                 </div>

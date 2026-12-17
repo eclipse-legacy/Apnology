@@ -5,6 +5,7 @@ import { serializeOrder } from "@/lib/server/orders";
 import { validateOrderInput } from "@/lib/server/validation";
 import { getDiscountedPrice } from "@/lib/pricing";
 import { resolveShippingSettings } from "@/lib/server/store-settings";
+import { serializeCustomerOrderItems } from "@/lib/server/order-serialization.js";
 
 export const runtime = "nodejs";
 
@@ -49,22 +50,29 @@ export async function POST(request) {
         };
       }
 
-      const productRefs = input.items.map(({ productId }) =>
-        db.collection("products").doc(productId),
-      );
+      const productRefs = [...new Set(input.items.map(({ productId }) => productId))]
+        .map((productId) => db.collection("products").doc(productId));
       const productSnapshots = await transaction.getAll(...productRefs);
+      const productsById = new Map(productSnapshots.map((snapshot) => [snapshot.id, snapshot]));
       const settingsRef = db.collection("settings").doc("store");
       const settingsSnapshot = await transaction.get(settingsRef);
       const settings = settingsSnapshot.exists ? settingsSnapshot.data() : {};
 
-      const currentItems = input.items.map((item, index) => {
-        const snapshot = productSnapshots[index];
+      const currentItems = input.items.map((item) => {
+        const snapshot = productsById.get(item.productId);
         if (!snapshot.exists || snapshot.get("isActive") !== true) {
           throw new ApiError(409, "product_unavailable", "One or more items are no longer available.");
         }
-        const stock = snapshot.get("stock");
-        const price = snapshot.get("price");
         const product = snapshot.data();
+        const variants = Array.isArray(product.variants) ? product.variants : [];
+        const variant = item.variantId
+          ? variants.find((entry) => entry.id === item.variantId)
+          : null;
+        if ((variants.length && !variant) || (!variants.length && item.variantId)) {
+          throw new ApiError(409, "product_variant_unavailable", "One or more selected product options are no longer available.");
+        }
+        const stock = variant ? variant.stock : snapshot.get("stock");
+        const price = variant ? variant.price : snapshot.get("price");
         const discountPercent = Number.isSafeInteger(product.discountPercent)
           ? product.discountPercent
           : 0;
@@ -78,15 +86,32 @@ export async function POST(request) {
         return {
           productId: snapshot.id,
           name: product.name,
+          category: product.category || "",
+          subcategory: product.subcategory || "",
+          ...(variant ? {
+            variantId: variant.id,
+            variantName: variant.name,
+            sku: variant.sku || "",
+            barcode: variant.barcode || "",
+          } : {
+            sku: product.sku || "",
+            barcode: product.barcode || "",
+          }),
           price: discountedPrice,
           originalPrice: price,
           discountPercent,
           quantity: item.quantity,
+          costPrice: Number.isSafeInteger(variant?.costPrice)
+            ? variant.costPrice
+            : variant
+              ? null
+              : Number.isSafeInteger(product.costPrice) ? product.costPrice : null,
           imageUrl: Array.isArray(product.imageUrls) ? product.imageUrls[0] || null : null,
           lineTotal: discountedPrice * item.quantity,
           lineDiscount: (price - discountedPrice) * item.quantity,
           stock,
           ref: snapshot.ref,
+          variantId: variant?.id || null,
         };
       });
 
@@ -125,17 +150,39 @@ export async function POST(request) {
         }],
       };
 
-      currentItems.forEach((item) => {
-        transaction.update(item.ref, {
-          stock: item.stock - item.quantity,
+      const inventoryUpdates = new Map();
+      for (const item of currentItems) {
+        let update = inventoryUpdates.get(item.productId);
+        if (!update) {
+          const productSnapshot = productsById.get(item.productId);
+          update = {
+            ref: item.ref,
+            stock: productSnapshot.get("stock"),
+            variants: Array.isArray(productSnapshot.get("variants"))
+              ? productSnapshot.get("variants").map((variant) => ({ ...variant }))
+              : null,
+          };
+          inventoryUpdates.set(item.productId, update);
+        }
+        update.stock -= item.quantity;
+        if (item.variantId && update.variants) {
+          const variant = update.variants.find((entry) => entry.id === item.variantId);
+          variant.stock -= item.quantity;
+        }
+      }
+      for (const update of inventoryUpdates.values()) {
+        transaction.update(update.ref, {
+          stock: update.stock,
+          ...(update.variants ? { variants: update.variants } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-      });
+      }
       transaction.create(orderRef, order);
       return {
         order: {
           id: orderRef.id,
           ...order,
+          items: serializeCustomerOrderItems(order.items),
           createdAt: now.toDate().toISOString(),
           updatedAt: now.toDate().toISOString(),
         },

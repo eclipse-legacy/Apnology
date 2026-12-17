@@ -12,12 +12,17 @@ function serializeProduct(snapshot) {
     name: data.name,
     slug: data.slug || snapshot.id,
     category: data.category,
+    subcategory: data.subcategory || "",
     description: data.description || "",
     price: data.price,
     discountPercent: Number.isSafeInteger(data.discountPercent) ? data.discountPercent : 0,
     stock: data.stock,
+    variants: Array.isArray(data.variants)
+      ? data.variants.map(({ id, name, price, stock }) => ({ id, name, price, stock }))
+      : [],
     imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls : [],
     isActive: data.isActive === true,
+    isFeatured: data.isFeatured === true,
   };
 }
 
@@ -41,6 +46,7 @@ export async function GET(request) {
     }
 
     const category = params.get("category") || "";
+    const subcategory = params.get("subcategory") || "";
     const search = (params.get("q") || "").trim().toLowerCase().slice(0, 80);
     const limit = Math.min(Math.max(Number(params.get("limit")) || 24, 1), 30);
     const cursor = params.get("cursor");
@@ -55,9 +61,13 @@ export async function GET(request) {
     ) {
       throw new ApiError(400, "invalid_price_filter", "The selected price range is invalid.");
     }
+    if (subcategory && !category) {
+      throw new ApiError(400, "invalid_subcategory_filter", "Choose a category before filtering by subcategory.");
+    }
 
     let query = db.collection("products").where("isActive", "==", true);
     if (category) query = query.where("category", "==", category);
+    if (subcategory) query = query.where("subcategory", "==", subcategory);
 
     if (search) {
       query = query

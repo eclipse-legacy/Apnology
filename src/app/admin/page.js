@@ -5,25 +5,27 @@ import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { apiRequest } from "@/lib/api-client";
 import SignOutButton from "@/components/sign-out-button";
+import AdminOverview from "@/components/admin-overview";
+import AdminOrderManagement from "@/components/admin-order-management";
+import AdminProductInsights from "@/components/admin-product-insights";
+import AdminReviewManagement from "@/components/admin-review-management";
+import AdminAnalytics from "@/components/admin-analytics";
 
-const categories = ["Home", "Accessories", "Kitchen", "Workspace"];
-const nextStatuses = {
-  pending: ["confirmed", "cancelled"],
-  confirmed: ["processing", "cancelled"],
-  processing: ["shipped"],
-  shipped: ["delivered"],
-  delivered: [],
-  cancelled: [],
-};
 const emptyProduct = {
   name: "",
   category: "Home",
+  subcategory: "",
   description: "",
   price: "",
+  costPrice: "",
   discountPercent: "0",
   stock: "",
+  sku: "",
+  barcode: "",
+  variants: [],
   imageUrls: "",
   isActive: true,
+  isFeatured: false,
 };
 
 function parseImageUrls(value) {
@@ -36,32 +38,48 @@ function formatPrice(amount) {
 
 export default function AdminPage() {
   const { user, role, loading: authLoading, configured } = useAuth();
-  const [activeTab, setActiveTab] = useState("products");
+  const [activeTab, setActiveTab] = useState("overview");
   const [products, setProducts] = useState([]);
+  const [productCursor, setProductCursor] = useState(null);
+  const [hasMoreProducts, setHasMoreProducts] = useState(false);
+  const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
   const [orders, setOrders] = useState([]);
+  const [orderCursor, setOrderCursor] = useState(null);
+  const [hasMoreOrders, setHasMoreOrders] = useState(false);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
   const [settings, setSettings] = useState({ insideDhakaFee: 80, outsideDhakaFee: 120 });
+  const [categories, setCategories] = useState([]);
+  const [manageCategoryId, setManageCategoryId] = useState("");
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newSubcategoryName, setNewSubcategoryName] = useState("");
   const [productForm, setProductForm] = useState(emptyProduct);
   const [editingProduct, setEditingProduct] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
-  const [busyOrder, setBusyOrder] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   const fetchDashboard = useCallback((signal) => Promise.all([
       apiRequest("/api/admin/products", { user, signal }),
       apiRequest("/api/admin/orders", { user, signal }),
+      apiRequest("/api/categories", { user, signal }),
       role === "super_admin"
         ? apiRequest("/api/admin/settings", { user, signal })
         : Promise.resolve({ insideDhakaFee: 80, outsideDhakaFee: 120 }),
     ]), [role, user]);
 
   const loadDashboard = useCallback(async (signal) => {
-    const [productData, orderData, settingData] = await fetchDashboard(signal);
+    const [productData, orderData, categoryData, settingData] = await fetchDashboard(signal);
     setProducts(productData.products);
+    setProductCursor(productData.nextCursor);
+    setHasMoreProducts(Boolean(productData.nextCursor));
     setOrders(orderData.orders);
+    setOrderCursor(orderData.nextCursor);
+    setHasMoreOrders(Boolean(orderData.nextCursor));
+    setCategories(categoryData.categories);
+    setManageCategoryId((current) => current || categoryData.categories[0]?.id || "");
     setSettings(settingData);
     setLoadedUserId(user.uid);
   }, [fetchDashboard, user]);
@@ -70,9 +88,15 @@ export default function AdminPage() {
     if (authLoading || !user?.emailVerified || !["admin", "super_admin"].includes(role)) return undefined;
     const controller = new AbortController();
     fetchDashboard(controller.signal)
-      .then(([productData, orderData, settingData]) => {
+      .then(([productData, orderData, categoryData, settingData]) => {
         setProducts(productData.products);
+        setProductCursor(productData.nextCursor);
+        setHasMoreProducts(Boolean(productData.nextCursor));
         setOrders(orderData.orders);
+        setOrderCursor(orderData.nextCursor);
+        setHasMoreOrders(Boolean(orderData.nextCursor));
+        setCategories(categoryData.categories);
+        setManageCategoryId(categoryData.categories[0]?.id || "");
         setSettings(settingData);
         setLoadedUserId(user.uid);
       })
@@ -93,12 +117,23 @@ export default function AdminPage() {
     setProductForm({
       name: product.name,
       category: product.category,
+      subcategory: product.subcategory || "",
       description: product.description || "",
       price: String(product.price),
+      costPrice: Number.isSafeInteger(product.costPrice) ? String(product.costPrice) : "",
       discountPercent: String(product.discountPercent || 0),
       stock: String(product.stock),
+      sku: product.sku || "",
+      barcode: product.barcode || "",
+      variants: (product.variants || []).map((variant) => ({
+        ...variant,
+        price: String(variant.price),
+        costPrice: Number.isSafeInteger(variant.costPrice) ? String(variant.costPrice) : "",
+        stock: String(variant.stock),
+      })),
       imageUrls: (product.imageUrls || []).join(", "),
       isActive: product.isActive,
+      isFeatured: product.isFeatured === true,
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -116,21 +151,38 @@ export default function AdminPage() {
     const payload = {
       name: productForm.name,
       category: productForm.category,
+      subcategory: productForm.subcategory,
       description: productForm.description,
       price: Number(productForm.price),
+      costPrice: productForm.costPrice === "" ? null : Number(productForm.costPrice),
       discountPercent: Number(productForm.discountPercent),
       stock: Number(productForm.stock),
+      sku: productForm.sku,
+      barcode: productForm.barcode,
+      variants: productForm.variants.map((variant) => ({
+        ...variant,
+        price: Number(variant.price),
+        costPrice: variant.costPrice === "" ? null : Number(variant.costPrice),
+        stock: Number(variant.stock),
+      })),
       imageUrls: parseImageUrls(productForm.imageUrls),
       isActive: productForm.isActive,
+      isFeatured: productForm.isFeatured,
     };
     try {
-      await apiRequest(
+      const result = await apiRequest(
         editingProduct
           ? `/api/admin/products/${encodeURIComponent(editingProduct)}`
           : "/api/admin/products",
         { user, method: editingProduct ? "PATCH" : "POST", body: payload },
       );
       await loadDashboard();
+      if (!editingProduct) {
+        setProducts((current) => [
+          result.product,
+          ...current.filter((product) => product.id !== result.product.id),
+        ]);
+      }
       setMessage(editingProduct ? "Product updated." : "Product created.");
       resetProductForm();
     } catch (requestError) {
@@ -139,6 +191,146 @@ export default function AdminPage() {
       setSaving(false);
     }
   }
+
+  function updateVariant(index, field, value) {
+      setProductForm((current) => {
+        const variants = current.variants.map((variant, variantIndex) =>
+          variantIndex === index ? { ...variant, [field]: value } : variant,
+        );
+        if (!variants.length) return { ...current, variants };
+        const prices = variants.map((variant) => Number(variant.price)).filter((price) => Number.isSafeInteger(price) && price > 0);
+        return {
+          ...current,
+          variants,
+          price: prices.length ? String(Math.min(...prices)) : current.price,
+          stock: String(variants.reduce((sum, variant) => sum + (Number(variant.stock) || 0), 0)),
+        };
+      });
+    }
+
+  function addVariant() {
+      setProductForm((current) => ({
+        ...current,
+        variants: [
+          ...current.variants,
+          {
+            id: window.crypto.randomUUID(),
+            name: "",
+            sku: "",
+            barcode: "",
+            costPrice: "",
+            price: current.price || "1",
+            stock: current.variants.length ? "0" : current.stock || "0",
+          },
+        ],
+      }));
+    }
+
+  function removeVariant(index) {
+      setProductForm((current) => {
+        const variants = current.variants.filter((_, variantIndex) => variantIndex !== index);
+        if (!variants.length) return { ...current, variants };
+        const prices = variants.map((variant) => Number(variant.price)).filter((price) => Number.isSafeInteger(price) && price > 0);
+        return {
+          ...current,
+          variants,
+          price: prices.length ? String(Math.min(...prices)) : current.price,
+          stock: String(variants.reduce((sum, variant) => sum + (Number(variant.stock) || 0), 0)),
+        };
+      });
+    }
+
+  async function loadMoreProducts() {
+      if (!productCursor || loadingMoreProducts) return;
+      setLoadingMoreProducts(true);
+      setError("");
+      try {
+        const result = await apiRequest(
+          `/api/admin/products?cursor=${encodeURIComponent(productCursor)}`,
+          { user },
+        );
+        setProducts((current) => [...current, ...result.products]);
+        setProductCursor(result.nextCursor);
+        setHasMoreProducts(Boolean(result.nextCursor));
+      } catch (requestError) {
+        setError(requestError.message);
+      } finally {
+        setLoadingMoreProducts(false);
+      }
+    }
+
+  async function manageCategories(event, kind) {
+      event.preventDefault();
+      const name = kind === "category" ? newCategoryName : newSubcategoryName;
+      setError("");
+      setMessage("");
+      try {
+        const result = await apiRequest("/api/categories", {
+          user,
+          method: "POST",
+          body: {
+            kind,
+            ...(kind === "subcategory" ? { categoryId: manageCategoryId } : {}),
+            name,
+          },
+        });
+        setCategories(result.categories);
+        if (kind === "category") {
+          const created = result.categories.find((category) => category.name === name.trim());
+          setManageCategoryId(created?.id || "");
+          setNewCategoryName("");
+        } else {
+          setNewSubcategoryName("");
+        }
+        setMessage(kind === "category" ? "Category added." : "Subcategory added.");
+      } catch (requestError) {
+        setError(requestError.message);
+      }
+    }
+
+  async function removeCategory(category, subcategory = "") {
+      const label = subcategory || category.name;
+      if (!window.confirm(`Remove ${label}? It can only be removed when no products use it.`)) return;
+      setError("");
+      setMessage("");
+      try {
+        const result = await apiRequest("/api/categories", {
+          user,
+          method: "DELETE",
+          body: { categoryId: category.id, ...(subcategory ? { subcategory } : {}) },
+        });
+        setCategories(result.categories);
+        setManageCategoryId((current) => result.categories.some((entry) => entry.id === current)
+          ? current
+          : result.categories[0]?.id || "");
+        if (productForm.category === category.name &&
+          (!subcategory || productForm.subcategory === subcategory)) {
+          setProductForm((current) => ({ ...current, subcategory: "" }));
+        }
+        setMessage(`${label} removed.`);
+      } catch (requestError) {
+        setError(requestError.message);
+      }
+    }
+
+  async function archiveProduct(product) {
+      if (!window.confirm(`Archive “${product.name}”? It will disappear from the storefront, while existing orders remain intact.`)) return;
+      setError("");
+      setMessage("");
+      try {
+        await apiRequest(`/api/admin/products/${encodeURIComponent(product.id)}`, {
+          user,
+          method: "DELETE",
+        });
+        setProducts((current) => current.map((entry) => entry.id === product.id
+          ? { ...entry, isActive: false, isFeatured: false }
+          : entry));
+        if (editingProduct === product.id) resetProductForm();
+        setMessage("Product archived.");
+      } catch (requestError) {
+        setError(requestError.message);
+      }
+    }
 
   async function uploadImage(event) {
     const files = Array.from(event.target.files || []);
@@ -183,22 +375,22 @@ export default function AdminPage() {
     }
   }
 
-  async function updateOrderStatus(orderId, status) {
-    setBusyOrder(orderId);
+  async function loadMoreOrders() {
+    if (!orderCursor || loadingMoreOrders) return;
+    setLoadingMoreOrders(true);
     setError("");
-    setMessage("");
     try {
-      await apiRequest(`/api/admin/orders/${encodeURIComponent(orderId)}`, {
-        user,
-        method: "PATCH",
-        body: { status },
-      });
-      await loadDashboard();
-      setMessage(`Order ${orderId} updated.`);
+      const orderData = await apiRequest(
+        `/api/admin/orders?cursor=${encodeURIComponent(orderCursor)}`,
+        { user },
+      );
+      setOrders((current) => [...current, ...orderData.orders]);
+      setOrderCursor(orderData.nextCursor);
+      setHasMoreOrders(Boolean(orderData.nextCursor));
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      setBusyOrder("");
+      setLoadingMoreOrders(false);
     }
   }
 
@@ -243,6 +435,8 @@ export default function AdminPage() {
           <p className="admin-user-role">{role.replace("_", " ")} access</p>
           <nav aria-label="Admin sections" className="admin-tabs">
             {[
+              ["overview", "Overview"],
+              ["analytics", "Sales & analytics"],
               ["products", "Products"],
               ["orders", "Orders"],
               ...(role === "super_admin" ? [["settings", "Delivery settings"]] : []),
@@ -282,102 +476,170 @@ export default function AdminPage() {
               {message && <div className="form-success admin-alert" role="status">{message}</div>}
               {loading || loadedUserId !== user.uid ? <p className="loading-message">Loading store data…</p> : (
                 <>
+                  {activeTab === "overview" && (
+                    <AdminOverview onNavigate={setActiveTab} user={user} />
+                  )}
+                  {activeTab === "analytics" && (
+                    <AdminAnalytics user={user} />
+                  )}
                   {activeTab === "products" && (
-                    <div className="admin-panel">
-                      <div className="admin-panel-heading">
-                        <div><p className="eyebrow">THE CATALOG</p><h2>{editingProduct ? "Edit product" : "Products"}</h2></div>
-                        <span>{products.length} items</span>
-                      </div>
-                      <form className="admin-product-form" onSubmit={saveProduct}>
-                        <div className="admin-form-grid">
-                          <label>Product name<input maxLength="120" onChange={(event) => setProductForm({ ...productForm, name: event.target.value })} required value={productForm.name} /></label>
-                          <label>Category<select onChange={(event) => setProductForm({ ...productForm, category: event.target.value })} value={productForm.category}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label>
-                          <label>Price (BDT)<input inputMode="numeric" min="1" onChange={(event) => setProductForm({ ...productForm, price: event.target.value })} required type="number" value={productForm.price} /></label>
-                          <label>Discount (%)<input max="100" min="0" onChange={(event) => setProductForm({ ...productForm, discountPercent: event.target.value })} required type="number" value={productForm.discountPercent} /></label>
-                          <label>Stock quantity<input inputMode="numeric" min="0" onChange={(event) => setProductForm({ ...productForm, stock: event.target.value })} required type="number" value={productForm.stock} /></label>
-                          <label className="admin-field-wide">Description<textarea maxLength="2000" onChange={(event) => setProductForm({ ...productForm, description: event.target.value })} rows="2" value={productForm.description} /></label>
-                          <label className="admin-field-wide">Image URLs (HTTPS, comma-separated)<input onChange={(event) => setProductForm({ ...productForm, imageUrls: event.target.value })} placeholder="https://images.example.com/product.webp" value={productForm.imageUrls} /></label>
-                          <label className="admin-field-wide image-upload-field">
-                            Upload images to Cloudflare R2
-                            <input accept="image/jpeg,image/png,image/webp,image/avif" disabled={uploadingImage || parseImageUrls(productForm.imageUrls).length >= 8} multiple onChange={uploadImage} type="file" />
-                            <span>{uploadingImage ? "Uploading securely…" : `${parseImageUrls(productForm.imageUrls).length}/8 images · select multiple · JPEG, PNG, WebP, or AVIF · 8 MB each`}</span>
-                          </label>
-                          {parseImageUrls(productForm.imageUrls).length > 0 && (
-                            <div className="image-preview-list admin-field-wide" aria-label="Product images">
-                              {parseImageUrls(productForm.imageUrls).map((imageUrl, index) => (
-                                <div className="image-preview" key={`${imageUrl}-${index}`}>
-                                  <div
-                                    aria-label={`Product image ${index + 1}`}
-                                    role="img"
-                                    style={{ backgroundImage: `url("${imageUrl}")` }}
-                                  />
-                                  <button aria-label={`Remove product image ${index + 1}`} onClick={() => setProductForm((current) => ({
-                                    ...current,
-                                    imageUrls: parseImageUrls(current.imageUrls).filter((_, imageIndex) => imageIndex !== index).join(", "),
-                                  }))} type="button">×</button>
+                    <>
+                      <div className="admin-panel">
+                        <div className="admin-panel-heading">
+                          <div><p className="eyebrow">THE CATALOG</p><h2>{editingProduct ? "Edit product" : "Products"}</h2></div>
+                          <span>{products.length} loaded</span>
+                        </div>
+
+                        <details className="category-management">
+                          <summary>Manage categories &amp; subcategories</summary>
+                          <div className="category-manager-grid">
+                            <form onSubmit={(event) => manageCategories(event, "category")}>
+                              <label>New category<input maxLength="60" onChange={(event) => setNewCategoryName(event.target.value)} required value={newCategoryName} /></label>
+                              <button className="secondary-button" type="submit">Add category</button>
+                            </form>
+                            <form onSubmit={(event) => manageCategories(event, "subcategory")}>
+                              <label>Category
+                                <select onChange={(event) => setManageCategoryId(event.target.value)} required value={manageCategoryId}>
+                                  {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                                </select>
+                              </label>
+                              <label>New subcategory<input maxLength="60" onChange={(event) => setNewSubcategoryName(event.target.value)} required value={newSubcategoryName} /></label>
+                              <button className="secondary-button" disabled={!manageCategoryId} type="submit">Add subcategory</button>
+                            </form>
+                          </div>
+                          <div className="category-manager-list">
+                            {categories.map((category) => (
+                              <article key={category.id}>
+                                <div><strong>{category.name}</strong>
+                                  {category.subcategories.length ? (
+                                    <div className="subcategory-chip-list">
+                                      {category.subcategories.map((subcategory) => (
+                                        <span key={subcategory}>{subcategory}<button aria-label={`Remove ${subcategory} subcategory`} onClick={() => removeCategory(category, subcategory)} type="button">×</button></span>
+                                      ))}
+                                    </div>
+                                  ) : <small>No subcategories yet</small>}
+                                </div>
+                                <button className="text-button" onClick={() => removeCategory(category)} type="button">Remove category</button>
+                              </article>
+                            ))}
+                          </div>
+                        </details>
+
+                        <form className="admin-product-form" onSubmit={saveProduct}>
+                          <div className="admin-form-grid">
+                            <label>Product name<input maxLength="120" onChange={(event) => setProductForm({ ...productForm, name: event.target.value })} required value={productForm.name} /></label>
+                            <label>Category
+                              <select onChange={(event) => setProductForm({ ...productForm, category: event.target.value, subcategory: "" })} required value={productForm.category}>
+                                {categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}
+                              </select>
+                            </label>
+                            <label>Subcategory
+                              <select
+                                disabled={!categories.find((category) => category.name === productForm.category)?.subcategories.length}
+                                onChange={(event) => setProductForm({ ...productForm, subcategory: event.target.value })}
+                                value={productForm.subcategory}
+                              >
+                                <option value="">None</option>
+                                {(categories.find((category) => category.name === productForm.category)?.subcategories || []).map((subcategory) => <option key={subcategory}>{subcategory}</option>)}
+                              </select>
+                            </label>
+                            <label>Product SKU<input maxLength="64" onChange={(event) => setProductForm({ ...productForm, sku: event.target.value })} placeholder="Optional unique SKU" value={productForm.sku} /></label>
+                            <label>Product barcode<input maxLength="64" onChange={(event) => setProductForm({ ...productForm, barcode: event.target.value })} placeholder="Optional unique barcode" value={productForm.barcode} /></label>
+                            <label>Price (BDT){productForm.variants.length > 0 && <small>Minimum variant price</small>}<input disabled={productForm.variants.length > 0} inputMode="numeric" min="1" onChange={(event) => setProductForm({ ...productForm, price: event.target.value })} required type="number" value={productForm.price} /></label>
+                            <label>Cost price (BDT){productForm.variants.length > 0 && <small>Enter cost on each variant instead</small>}<input disabled={productForm.variants.length > 0} inputMode="numeric" min="0" onChange={(event) => setProductForm({ ...productForm, costPrice: event.target.value })} placeholder="Optional" type="number" value={productForm.costPrice} /></label>
+                            <label>Discount (%)<input max="100" min="0" onChange={(event) => setProductForm({ ...productForm, discountPercent: event.target.value })} required type="number" value={productForm.discountPercent} /></label>
+                            <label>Stock quantity{productForm.variants.length > 0 && <small>Total variant stock</small>}<input disabled={productForm.variants.length > 0} inputMode="numeric" min="0" onChange={(event) => setProductForm({ ...productForm, stock: event.target.value })} required type="number" value={productForm.stock} /></label>
+                            <label className="admin-field-wide">Description<textarea maxLength="2000" onChange={(event) => setProductForm({ ...productForm, description: event.target.value })} rows="2" value={productForm.description} /></label>
+                            <div className="variant-editor admin-field-wide">
+                              <div className="variant-editor-heading"><div><strong>Product variants</strong><small>Purchasable options, each with its own price, stock, SKU, and barcode.</small></div><button className="secondary-button" onClick={addVariant} type="button">Add variant</button></div>
+                              {productForm.variants.map((variant, index) => (
+                                <div className="variant-edit-row" key={variant.id}>
+                                  <label>Option name<input maxLength="80" onChange={(event) => updateVariant(index, "name", event.target.value)} placeholder="e.g. Blue / Small" required value={variant.name} /></label>
+                                  <label>Variant SKU<input maxLength="64" onChange={(event) => updateVariant(index, "sku", event.target.value)} value={variant.sku} /></label>
+                                  <label>Variant barcode<input maxLength="64" onChange={(event) => updateVariant(index, "barcode", event.target.value)} value={variant.barcode} /></label>
+                                  <label>Price (BDT)<input min="1" onChange={(event) => updateVariant(index, "price", event.target.value)} required type="number" value={variant.price} /></label>
+                                  <label>Cost (BDT)<input min="0" onChange={(event) => updateVariant(index, "costPrice", event.target.value)} placeholder="Optional" type="number" value={variant.costPrice ?? ""} /></label>
+                                  <label>Stock<input min="0" onChange={(event) => updateVariant(index, "stock", event.target.value)} required type="number" value={variant.stock} /></label>
+                                  <button aria-label={`Remove variant ${variant.name || index + 1}`} className="text-button variant-remove" onClick={() => removeVariant(index)} type="button">Remove</button>
                                 </div>
                               ))}
                             </div>
-                          )}
-                        </div>
-                        <div className="admin-form-actions">
-                          <label className="checkbox-label"><input checked={productForm.isActive} onChange={(event) => setProductForm({ ...productForm, isActive: event.target.checked })} type="checkbox" /> Active in storefront</label>
-                          <div>
-                            {editingProduct && <button className="secondary-button" onClick={resetProductForm} type="button">Cancel edit</button>}
-                            <button className="checkout-button admin-save" disabled={saving} type="submit">{saving ? "Saving…" : editingProduct ? "Save changes" : "Add product"} <span>→</span></button>
+                            <label className="admin-field-wide">Image URLs (HTTPS, comma-separated)<input onChange={(event) => setProductForm({ ...productForm, imageUrls: event.target.value })} placeholder="https://images.example.com/product.webp" value={productForm.imageUrls} /></label>
+                            <label className="admin-field-wide image-upload-field">
+                              Upload images to Cloudflare R2
+                              <input accept="image/jpeg,image/png,image/webp,image/avif" disabled={uploadingImage || parseImageUrls(productForm.imageUrls).length >= 8} multiple onChange={uploadImage} type="file" />
+                              <span>{uploadingImage ? "Uploading securely…" : `${parseImageUrls(productForm.imageUrls).length}/8 images · select multiple · JPEG, PNG, WebP, or AVIF · 8 MB each`}</span>
+                            </label>
+                            {parseImageUrls(productForm.imageUrls).length > 0 && (
+                              <div className="image-preview-list admin-field-wide" aria-label="Product images">
+                                {parseImageUrls(productForm.imageUrls).map((imageUrl, index) => (
+                                  <div className="image-preview" key={`${imageUrl}-${index}`}>
+                                    <div aria-label={`Product image ${index + 1}`} role="img" style={{ backgroundImage: `url("${imageUrl}")` }} />
+                                    <button aria-label={`Remove product image ${index + 1}`} onClick={() => setProductForm((current) => ({
+                                      ...current,
+                                      imageUrls: parseImageUrls(current.imageUrls).filter((_, imageIndex) => imageIndex !== index).join(", "),
+                                    }))} type="button">×</button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      </form>
-                      <div className="admin-product-list">
-                        {products.map((product) => (
-                          <article className="admin-product-row" key={product.id}>
-                            <div className="admin-product-summary">
-                              <span className={product.isActive ? "availability-dot" : "availability-dot inactive"} />
-                              <div><strong>{product.name}</strong><span>{product.category} · {formatPrice(product.price)}{product.discountPercent > 0 ? ` · ${product.discountPercent}% off` : ""} · {product.stock} in stock</span></div>
+                          <div className="admin-form-actions">
+                            <div className="product-visibility-options">
+                              <label className="checkbox-label"><input checked={productForm.isActive} onChange={(event) => setProductForm({ ...productForm, isActive: event.target.checked })} type="checkbox" /> Active in storefront</label>
+                              <label className="checkbox-label"><input checked={productForm.isFeatured} onChange={(event) => setProductForm({ ...productForm, isFeatured: event.target.checked })} type="checkbox" /> Featured product</label>
                             </div>
-                            <button className="secondary-button" onClick={() => editProduct(product)} type="button">Edit</button>
-                          </article>
-                        ))}
-                        {products.length === 0 && <p className="loading-message">The catalog is empty. Add your first product above.</p>}
-                      </div>
-                    </div>
-                  )}
-
-                  {activeTab === "orders" && (
-                    <div className="admin-panel">
-                      <div className="admin-panel-heading">
-                        <div><p className="eyebrow">FULFILLMENT</p><h2>Recent orders</h2></div>
-                        <span>{orders.length} orders</span>
-                      </div>
-                      {orders.length === 0 ? <p className="loading-message">No orders have been placed yet.</p> : (
-                        <div className="admin-order-list">
-                          {orders.map((order) => (
-                            <article className="admin-order-card" key={order.id}>
-                              <div className="admin-order-top">
-                                <div><strong>{order.id}</strong><span>{order.customer?.name} · {order.customer?.phone}{order.guestCheckout ? " · Guest checkout" : ""}</span></div>
-                                <span className={`status-pill status-${order.status}`}>{order.status}</span>
+                            <div>
+                              {editingProduct && <button className="secondary-button" onClick={resetProductForm} type="button">Cancel edit</button>}
+                              <button className="checkout-button admin-save" disabled={saving} type="submit">{saving ? "Saving…" : editingProduct ? "Save changes" : "Add product"} <span>→</span></button>
+                            </div>
+                          </div>
+                        </form>
+                        <div className="admin-product-list">
+                          {products.map((product) => (
+                            <article className="admin-product-row" key={product.id}>
+                              <div className="admin-product-summary">
+                                <span className={product.isActive ? "availability-dot" : "availability-dot inactive"} />
+                                <div>
+                                  <strong>{product.name}{product.isFeatured ? <span className="featured-admin-label">FEATURED</span> : ""}</strong>
+                                  <span>{product.category}{product.subcategory ? ` · ${product.subcategory}` : ""} · {formatPrice(product.price)}{product.discountPercent > 0 ? ` · ${product.discountPercent}% off` : ""} · {product.stock} in stock{product.variants?.length ? ` · ${product.variants.length} variants` : ""}</span>
+                                  {(product.sku || product.barcode) && <span>SKU {product.sku || "—"} · Barcode {product.barcode || "—"}</span>}
+                                </div>
                               </div>
-                              <p className="admin-order-address">
-                                {order.customer?.address} · {order.customer?.deliveryArea === "inside_dhaka" ? "Inside Dhaka" : order.customer?.deliveryArea === "outside_dhaka" ? "Outside Dhaka" : "Area not recorded"} · Delivery {formatPrice(order.deliveryFee)}
-                              </p>
-                              <div className="admin-order-lines">
-                                {order.items.map((item) => <span key={item.productId}>{item.name} × {item.quantity}</span>)}
-                              </div>
-                              <div className="admin-order-bottom">
-                                <strong>{formatPrice(order.total)} <small>COD</small></strong>
-                                <label>
-                                  Update status
-                                  <select disabled={busyOrder === order.id} onChange={(event) => updateOrderStatus(order.id, event.target.value)} value="">
-                                    <option value="" disabled>Choose next step</option>
-                                    {(nextStatuses[order.status] || []).map((status) => <option key={status} value={status}>{status}</option>)}
-                                  </select>
-                                </label>
+                              <div className="admin-product-actions">
+                                <button className="secondary-button" onClick={() => editProduct(product)} type="button">Edit</button>
+                                <button className="secondary-button" disabled={!product.isActive} onClick={() => archiveProduct(product)} type="button">Archive</button>
                               </div>
                             </article>
                           ))}
+                          {products.length === 0 && <p className="loading-message">The catalog is empty. Add your first product above.</p>}
                         </div>
-                      )}
-                    </div>
+                        {hasMoreProducts && (
+                          <button className="load-more-button" disabled={loadingMoreProducts} onClick={loadMoreProducts} type="button">
+                            {loadingMoreProducts ? "Loading products…" : "Load more products"}
+                          </button>
+                        )}
+                      </div>
+                      <AdminProductInsights user={user} />
+                      <AdminReviewManagement user={user} />
+                    </>
+                  )}
+
+                  {activeTab === "orders" && (
+                    <AdminOrderManagement
+                      hasMoreOrders={hasMoreOrders}
+                      loadingMoreOrders={loadingMoreOrders}
+                      onLoadMore={loadMoreOrders}
+                      onOrderUpdated={(updatedOrder) => {
+                        setOrders((current) => current.map((order) =>
+                          order.id === updatedOrder.id ? updatedOrder : order,
+                        ));
+                      }}
+                      orders={orders}
+                      setError={setError}
+                      setMessage={setMessage}
+                      user={user}
+                    />
                   )}
 
                   {activeTab === "settings" && (

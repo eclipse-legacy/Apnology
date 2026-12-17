@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ApiError } from "./api-error.js";
 
 const MAX_PRICE = 10_000_000;
@@ -49,12 +50,16 @@ export function validateOrderInput(value, guest = false) {
   const items = input.items.map((item) => {
     const row = objectInput(item);
     const productId = text(row.productId, "Product", 1, 128);
+    const variantId = row.variantId === undefined
+      ? ""
+      : text(row.variantId, "Product variant", 1, 128);
     const quantity = integer(row.quantity, "Quantity", 1, 10);
-    if (seen.has(productId)) {
+    const itemKey = `${productId}:${variantId}`;
+    if (seen.has(itemKey)) {
       throw new ApiError(400, "invalid_input", "Your cart contains duplicate products.");
     }
-    seen.add(productId);
-    return { productId, quantity };
+    seen.add(itemKey);
+    return { productId, ...(variantId ? { variantId } : {}), quantity };
   });
 
   const customer = objectInput(input.customer);
@@ -75,19 +80,38 @@ export function validateOrderInput(value, guest = false) {
 export function validateProductInput(value, partial = false) {
   const input = objectInput(value);
   const result = {};
-  const keys = ["name", "category", "description", "price", "discountPercent", "stock", "imageUrls", "isActive"];
+  const fields = [
+    "name",
+    "category",
+    "subcategory",
+    "description",
+    "price",
+    "costPrice",
+    "discountPercent",
+    "stock",
+    "sku",
+    "barcode",
+    "variants",
+    "imageUrls",
+    "isActive",
+    "isFeatured",
+  ];
 
-  if (Object.keys(input).some((key) => !keys.includes(key))) {
+  if (Object.keys(input).some((key) => !fields.includes(key))) {
     throw new ApiError(400, "invalid_input", "Product data contains unsupported fields.");
   }
 
-  for (const field of ["name", "category", "description", "price", "discountPercent", "stock", "imageUrls", "isActive"]) {
+  for (const field of fields) {
     if (!(field in input)) {
       if (!partial) {
         if (field === "description") result.description = "";
+        else if (field === "costPrice") result.costPrice = null;
         else if (field === "discountPercent") result.discountPercent = 0;
+        else if (["subcategory", "sku", "barcode"].includes(field)) result[field] = "";
+        else if (field === "variants") result.variants = [];
         else if (field === "imageUrls") result.imageUrls = [];
         else if (field === "isActive") result.isActive = true;
+        else if (field === "isFeatured") result.isFeatured = false;
         else throw new ApiError(400, "invalid_input", "Product data is incomplete.");
       }
       continue;
@@ -100,10 +124,12 @@ export function validateProductInput(value, partial = false) {
         result.slug = result.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
         break;
       case "category":
-        result.category = text(input.category, "Category", 2, 40);
-        if (!PRODUCT_CATEGORIES.includes(result.category)) {
-          throw new ApiError(400, "invalid_input", "Choose a valid product category.");
-        }
+        result.category = text(input.category, "Category", 2, 60);
+        break;
+      case "subcategory":
+        result.subcategory = input.subcategory === ""
+          ? ""
+          : text(input.subcategory, "Subcategory", 2, 60);
         break;
       case "description":
         result.description = text(input.description, "Description", 0, 2000);
@@ -111,12 +137,69 @@ export function validateProductInput(value, partial = false) {
       case "price":
         result.price = integer(input.price, "Price", 1, MAX_PRICE);
         break;
+      case "costPrice":
+        result.costPrice = input.costPrice === null
+          ? null
+          : integer(input.costPrice, "Cost price", 0, MAX_PRICE);
+        break;
       case "discountPercent":
         result.discountPercent = integer(input.discountPercent, "Discount", 0, 100);
         break;
       case "stock":
         result.stock = integer(input.stock, "Stock", 0, MAX_STOCK);
         break;
+      case "sku":
+      case "barcode":
+        if (input[field] === "") {
+          result[field] = "";
+          break;
+        }
+        result[field] = text(input[field], field.toUpperCase(), 1, 64).toUpperCase();
+        if (!/^[A-Z0-9][A-Z0-9._/-]{0,63}$/.test(result[field])) {
+          throw new ApiError(400, "invalid_input", `${field.toUpperCase()} is invalid.`);
+        }
+        break;
+      case "variants": {
+        if (!Array.isArray(input.variants) || input.variants.length > 50) {
+          throw new ApiError(400, "invalid_input", "Product variants are invalid.");
+        }
+        const variantNames = new Set();
+        const variantIds = new Set();
+        result.variants = input.variants.map((variant) => {
+          const row = objectInput(variant);
+          const allowedKeys = ["id", "name", "sku", "barcode", "price", "costPrice", "stock"];
+          if (Object.keys(row).some((key) => !allowedKeys.includes(key))) {
+            throw new ApiError(400, "invalid_input", "Product variant data contains unsupported fields.");
+          }
+          const id = row.id ? text(row.id, "Variant reference", 1, 128) : randomUUID();
+          const name = text(row.name, "Variant name", 1, 80);
+          if (variantIds.has(id) || variantNames.has(name.toLowerCase())) {
+            throw new ApiError(400, "invalid_input", "Variant names and references must be unique.");
+          }
+          variantIds.add(id);
+          variantNames.add(name.toLowerCase());
+          const sku = row.sku ? text(row.sku, "SKU", 1, 64).toUpperCase() : "";
+          const barcode = row.barcode ? text(row.barcode, "Barcode", 1, 64).toUpperCase() : "";
+          if (
+            (sku && !/^[A-Z0-9][A-Z0-9._/-]{0,63}$/.test(sku)) ||
+            (barcode && !/^[A-Z0-9][A-Z0-9._/-]{0,63}$/.test(barcode))
+          ) {
+            throw new ApiError(400, "invalid_input", "Variant SKU or barcode is invalid.");
+          }
+          return {
+            id,
+            name,
+            sku,
+            barcode,
+            price: integer(row.price, "Variant price", 1, MAX_PRICE),
+            costPrice: row.costPrice === undefined || row.costPrice === null
+              ? null
+              : integer(row.costPrice, "Variant cost price", 0, MAX_PRICE),
+            stock: integer(row.stock, "Variant stock", 0, MAX_STOCK),
+          };
+        });
+        break;
+      }
       case "imageUrls":
         if (
           !Array.isArray(input.imageUrls) ||
@@ -140,8 +223,39 @@ export function validateProductInput(value, partial = false) {
         }
         result.isActive = input.isActive;
         break;
+      case "isFeatured":
+        if (typeof input.isFeatured !== "boolean") {
+          throw new ApiError(400, "invalid_input", "Featured product setting is invalid.");
+        }
+        result.isFeatured = input.isFeatured;
+        break;
       default:
         break;
+    }
+  }
+
+  if ("variants" in result && result.variants.length) {
+    const codes = new Set();
+    const codeValues = [
+      ["sku", result.sku],
+      ["barcode", result.barcode],
+      ...result.variants.flatMap((variant) => [
+        ["sku", variant.sku],
+        ["barcode", variant.barcode],
+      ]),
+    ];
+    for (const [type, value] of codeValues) {
+      if (!value) continue;
+      const key = `${type}:${value}`;
+      if (codes.has(key)) {
+        throw new ApiError(400, "invalid_input", `Product ${type.toUpperCase()} values must be unique.`);
+      }
+      codes.add(key);
+    }
+    result.price = Math.min(...result.variants.map((variant) => variant.price));
+    result.stock = result.variants.reduce((sum, variant) => sum + variant.stock, 0);
+    if (result.stock > MAX_STOCK) {
+      throw new ApiError(400, "invalid_input", "Combined variant stock is invalid.");
     }
   }
 
